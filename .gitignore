@@ -78,3 +78,4 @@ Desktop.ini
 *.sqlite3
 backend/prisma/*.db
 backend/prisma/*.db-journal
+.neon

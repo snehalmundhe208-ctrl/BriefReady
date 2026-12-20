@@ -1,10 +1,18 @@
 import { Router } from 'express';
 import healthRoutes from './health.routes.js';
 import projectRoutes from './project.routes.js';
+import requirementRoutes from './requirement.routes.js';
+import questionRoutes from './question.routes.js';
+import responseRoutes from './response.routes.js';
+import suggestionRoutes from './suggestion.routes.js';
 
 const router = Router();
 
 router.use('/health', healthRoutes);
 router.use('/projects', projectRoutes);
+router.use('/requirements', requirementRoutes);
+router.use('/questions', questionRoutes);
+router.use('/responses', responseRoutes);
+router.use('/suggestions', suggestionRoutes);
 
 export default router;

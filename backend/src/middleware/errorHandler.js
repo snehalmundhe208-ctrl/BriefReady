@@ -49,6 +49,14 @@ export function errorHandler(err, req, res, _next) {
     statusCode = 404;
     code = 'RECORD_NOT_FOUND';
     message = 'The requested record was not found';
+  } else if (err.code === 'P2003') {
+    statusCode = 400;
+    code = 'INVALID_REFERENCE';
+    message = 'A referenced record does not exist';
+  } else if (err.code === 'P2023') {
+    statusCode = 400;
+    code = 'INVALID_ID';
+    message = 'The provided identifier is invalid';
   } else if (err.name === 'PrismaClientInitializationError') {
     statusCode = 503;
     code = 'DATABASE_UNAVAILABLE';
@@ -67,6 +75,7 @@ export function errorHandler(err, req, res, _next) {
         isProduction && statusCode >= 500 && !err.isOperational
           ? 'Internal server error'
           : message,
+      ...(err.details ? { details: err.details } : {}),
     },
     ...(isProduction ? {} : { stack: err.stack }),
   });

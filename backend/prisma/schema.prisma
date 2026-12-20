@@ -3,26 +3,150 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_UNPOOLED")
 }
 
-/// Minimal project foundation model designed for future expansion
-/// (briefs, structured requirements, stakeholders, attachments, etc.).
+/// Core project record (extended non-destructively with brief workflow relations).
 model Project {
   id          String        @id @default(cuid())
   title       String
   clientName  String?       @map("client_name")
   description String?       @db.Text
+  rawNotes    String?       @map("raw_notes") @db.Text
   status      ProjectStatus @default(DRAFT)
   createdAt   DateTime      @default(now()) @map("created_at")
   updatedAt   DateTime      @updatedAt @map("updated_at")
 
+  requirements Requirement[]
+  questions    ClientQuestion[]
+  brief        ProjectBrief?
+
   @@map("projects")
+}
+
+model Requirement {
+  id               String               @id @default(cuid())
+  projectId        String               @map("project_id")
+  text             String               @db.Text
+  originalText     String?              @map("original_text") @db.Text
+  originalQuote    String?              @map("original_quote") @db.Text
+  category         RequirementCategory  @default(UNCLEAR)
+  originalCategory RequirementCategory? @map("original_category")
+  source           RequirementSource    @default(MANUAL)
+  isEdited         Boolean              @default(false) @map("is_edited")
+  isResolved       Boolean              @default(false) @map("is_resolved")
+  sortOrder        Int                  @default(0) @map("sort_order")
+  createdAt        DateTime             @default(now()) @map("created_at")
+  updatedAt        DateTime             @updatedAt @map("updated_at")
+
+  project     Project                       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  questions   ClientQuestion[]
+  responses   ClientResponse[]
+  suggestions RequirementUpdateSuggestion[]
+
+  @@index([projectId, category])
+  @@map("requirements")
+}
+
+model ClientQuestion {
+  id            String   @id @default(cuid())
+  projectId     String   @map("project_id")
+  requirementId String?  @map("requirement_id")
+  questionText  String   @map("question_text") @db.Text
+  context       String?  @db.Text
+  isResolved    Boolean  @default(false) @map("is_resolved")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  project     Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  requirement Requirement?     @relation(fields: [requirementId], references: [id], onDelete: SetNull)
+  responses   ClientResponse[]
+
+  @@index([projectId])
+  @@index([requirementId])
+  @@map("client_questions")
+}
+
+model ClientResponse {
+  id                   String   @id @default(cuid())
+  questionId           String   @map("question_id")
+  requirementId        String?  @map("requirement_id")
+  responseText         String   @map("response_text") @db.Text
+  originalResponseText String?  @map("original_response_text") @db.Text
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  question    ClientQuestion                @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  requirement Requirement?                  @relation(fields: [requirementId], references: [id], onDelete: SetNull)
+  suggestions RequirementUpdateSuggestion[]
+
+  @@index([questionId])
+  @@index([requirementId])
+  @@map("client_responses")
+}
+
+model RequirementUpdateSuggestion {
+  id                String              @id @default(cuid())
+  requirementId     String              @map("requirement_id")
+  responseId        String              @map("response_id")
+  suggestedText     String              @map("suggested_text") @db.Text
+  suggestedCategory RequirementCategory @map("suggested_category")
+  rationale         String              @db.Text
+  analysisSource    String              @default("heuristic") @map("analysis_source")
+  status            SuggestionStatus    @default(PENDING)
+  reviewedAt        DateTime?           @map("reviewed_at")
+  createdAt         DateTime            @default(now()) @map("created_at")
+  updatedAt         DateTime            @updatedAt @map("updated_at")
+
+  requirement Requirement    @relation(fields: [requirementId], references: [id], onDelete: Cascade)
+  response    ClientResponse @relation(fields: [responseId], references: [id], onDelete: Cascade)
+
+  @@index([requirementId, status])
+  @@index([responseId])
+  @@map("requirement_update_suggestions")
+}
+
+model ProjectBrief {
+  id                      String   @id @default(cuid())
+  projectId               String   @unique @map("project_id")
+  version                 Int      @default(1)
+  title                   String
+  description             String   @db.Text
+  confirmedRequirements   Json     @map("confirmed_requirements")
+  deliverables            Json
+  unresolvedRequirements  Json     @map("unresolved_requirements")
+  clientQuestions         Json     @map("client_questions")
+  generatedFromSnapshotAt DateTime @default(now()) @map("generated_from_snapshot_at")
+  createdAt               DateTime @default(now()) @map("created_at")
+  updatedAt               DateTime @updatedAt @map("updated_at")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("project_briefs")
 }
 
 enum ProjectStatus {
   DRAFT
   ACTIVE
   ARCHIVED
+}
+
+enum RequirementCategory {
+  CONFIRMED
+  UNCLEAR
+  MISSING
+}
+
+enum RequirementSource {
+  AI
+  HEURISTIC
+  MANUAL
+}
+
+enum SuggestionStatus {
+  PENDING
+  APPROVED
+  REJECTED
 }

@@ -1,5 +1,6 @@
 import { env } from '../config/env.js';
 import { checkDatabaseConnection } from '../config/prisma.js';
+import { getAiConfigSummary } from './aiAnalysis.service.js';
 
 export async function getHealthStatus() {
   const database = await checkDatabaseConnection();
@@ -17,5 +18,6 @@ export async function getHealthStatus() {
       message: database.message,
       ...(database.error ? { detail: database.error } : {}),
     },
+    ai: getAiConfigSummary(),
   };
 }

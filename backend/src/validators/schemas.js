@@ -1,0 +1,62 @@
+import { z } from 'zod';
+
+const requirementCategoryEnum = z.enum(['CONFIRMED', 'UNCLEAR', 'MISSING']);
+const projectStatusEnum = z.enum(['DRAFT', 'ACTIVE', 'ARCHIVED']);
+
+export const createProjectSchema = z.object({
+  title: z.string().trim().min(2, 'Project title must be at least 2 characters').max(140),
+  clientName: z.string().trim().max(120).optional().nullable(),
+  description: z.string().trim().max(2000).optional().nullable(),
+  rawNotes: z.string().trim().max(15000).optional().nullable(),
+  status: projectStatusEnum.optional(),
+});
+
+export const updateProjectSchema = z
+  .object({
+    title: z.string().trim().min(2, 'Project title must be at least 2 characters').max(140).optional(),
+    clientName: z.string().trim().max(120).optional().nullable(),
+    description: z.string().trim().max(2000).optional().nullable(),
+    rawNotes: z.string().trim().max(15000).optional().nullable(),
+    status: projectStatusEnum.optional(),
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'At least one field must be provided for update',
+  });
+
+export const analyzeRequirementsSchema = z.object({
+  rawNotes: z.string().trim().min(10, 'Please enter at least 10 characters of client notes').max(15000).optional(),
+  replaceExisting: z.boolean().optional(),
+});
+
+export const createRequirementSchema = z.object({
+  text: z.string().trim().min(3, 'Requirement text must be at least 3 characters').max(1500),
+  category: requirementCategoryEnum.default('UNCLEAR'),
+  originalQuote: z.string().trim().max(1500).optional().nullable(),
+});
+
+export const updateRequirementSchema = z
+  .object({
+    text: z.string().trim().min(3, 'Requirement text must be at least 3 characters').max(1500).optional(),
+    category: requirementCategoryEnum.optional(),
+  })
+  .refine((data) => data.text !== undefined || data.category !== undefined, {
+    message: 'Provide requirement text or category to update',
+  });
+
+export const createQuestionSchema = z.object({
+  questionText: z.string().trim().min(5, 'Question must be at least 5 characters').max(1000),
+  requirementId: z.string().trim().min(1).optional().nullable(),
+  context: z.string().trim().max(500).optional().nullable(),
+});
+
+export const responseTextSchema = z.object({
+  responseText: z.string().trim().min(2, 'Client response cannot be empty').max(3000),
+});
+
+export const approveSuggestionSchema = z
+  .object({
+    suggestedText: z.string().trim().min(3, 'Updated requirement text must be at least 3 characters').max(1500).optional(),
+    suggestedCategory: requirementCategoryEnum.optional(),
+  })
+  .optional()
+  .default({});
