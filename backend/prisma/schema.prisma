@@ -1,0 +1,28 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// Minimal project foundation model designed for future expansion
+/// (briefs, structured requirements, stakeholders, attachments, etc.).
+model Project {
+  id          String        @id @default(cuid())
+  title       String
+  clientName  String?       @map("client_name")
+  description String?       @db.Text
+  status      ProjectStatus @default(DRAFT)
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  @@map("projects")
+}
+
+enum ProjectStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
