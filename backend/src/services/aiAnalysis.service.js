@@ -792,6 +792,61 @@ export async function analyzeRequirements({ rawNotes, projectTitle = '', project
  * Never touches the database. Always returns a usable result (falling back
  * cleanly to heuristic mode with a "Basic mode used" notice on AI failure).
  */
+function deriveMissingMeta(text) {
+  const lower = String(text || '').toLowerCase();
+  if (hasAnyKeyword(lower, ['timeline', 'deadline', 'launch', 'milestone', 'schedule'])) {
+    return {
+      title: 'Launch timeline & milestones',
+      reason: 'No target launch date or delivery window was mentioned in the message.',
+      priority: 'HIGH',
+    };
+  }
+  if (hasAnyKeyword(lower, ['budget', 'cost', 'price', 'commercial', 'investment'])) {
+    return {
+      title: 'Budget & scope constraints',
+      reason: 'Without a budget range, scope and technical approach cannot be sized accurately.',
+      priority: 'HIGH',
+    };
+  }
+  if (hasAnyKeyword(lower, ['user', 'users', 'audience', 'role', 'roles', 'permission'])) {
+    return {
+      title: 'Target users & roles',
+      reason: 'The message does not define who will use the product or what permissions each role needs.',
+      priority: 'HIGH',
+    };
+  }
+  if (hasAnyKeyword(lower, ['integration', 'integrations', 'api', 'system', 'systems', 'payment'])) {
+    return {
+      title: 'Integrations & existing systems',
+      reason: 'Third-party services (payments, CRM, auth, APIs) impact architecture and effort.',
+      priority: 'MEDIUM',
+    };
+  }
+  if (hasAnyKeyword(lower, ['metric', 'metrics', 'success', 'kpi', 'goal'])) {
+    return {
+      title: 'Success criteria',
+      reason: 'No measurable outcome was stated to judge whether the launch succeeds.',
+      priority: 'MEDIUM',
+    };
+  }
+  if (hasAnyKeyword(lower, ['brand', 'assets', 'tone', 'voice', 'visual', 'reference'])) {
+    return {
+      title: 'Brand assets & references',
+      reason: 'Existing visual identity, tone, or reference brands were not included.',
+      priority: 'MEDIUM',
+    };
+  }
+  const cleanTitle = String(text || 'Missing detail')
+    .replace(/\s+(are|is)\s+(not (clearly )?(defined|specified)|missing)\.?$/i, '')
+    .replace(/\.$/, '')
+    .trim();
+  return {
+    title: cleanTitle.slice(0, 72) || 'Missing detail',
+    reason: text || 'This essential project detail was not specified in the client message.',
+    priority: 'HIGH',
+  };
+}
+
 export async function analyzeStatelessRequest({ text, projectType = 'General Software' }) {
   const trimmedText = (text || '').trim();
   const normalizedType = projectType || 'General Software';
@@ -802,17 +857,30 @@ export async function analyzeStatelessRequest({ text, projectType = 'General Sof
     projectType: normalizedType,
   });
 
-  const requirements = analysis.requirements.map((item, idx) => ({
-    id: `req-${idx + 1}`,
-    text: item.text,
-    originalQuote:
-      item.category === 'MISSING'
-        ? null
-        : verifyExactQuote(item.originalQuote, trimmedText),
-    category: item.category,
-    source: item.source,
-    question: item.question || null,
-  }));
+  const requirements = analysis.requirements.map((item, idx) => {
+    const isMissing = item.category === 'MISSING';
+    const verifiedQuote = isMissing
+      ? null
+      : verifyExactQuote(item.originalQuote, trimmedText);
+    const missingMeta = isMissing ? deriveMissingMeta(item.text) : null;
+
+    return {
+      id: `req-${idx + 1}`,
+      text: item.text,
+      originalQuote: verifiedQuote,
+      quoteVerified: Boolean(verifiedQuote),
+      category: item.category,
+      source: item.source,
+      question: item.question || null,
+      ...(missingMeta
+        ? {
+            title: missingMeta.title,
+            reason: missingMeta.reason,
+            priority: missingMeta.priority,
+          }
+        : {}),
+    };
+  });
 
   const confirmedRequirements = requirements.filter((r) => r.category === 'CONFIRMED');
   const unclearRequirements = requirements.filter((r) => r.category === 'UNCLEAR');

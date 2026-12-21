@@ -1,19 +1,14 @@
 import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  AlertCircle,
   AlertTriangle,
   ArrowRight,
-  CheckCircle2,
   FileText,
-  HelpCircle,
-  Layers,
   Loader2,
-  MessageSquareText,
-  Quote,
   Sparkles,
 } from 'lucide-react';
 import { analyzeClientMessage } from '../services/analyzeService.js';
+import { AnalysisResultView } from '../components/AnalysisResultView.jsx';
 
 const MAX_CHARS = 6000;
 
@@ -65,45 +60,14 @@ We might also integrate delivery partner tracking in phase 2 depending on cost.`
   },
 ];
 
-const CATEGORY_META = {
-  CONFIRMED: {
-    label: 'Confirmed',
-    description: 'Clear, actionable points directly stated by the client.',
-    icon: CheckCircle2,
-    badgeClass: 'border-[#CBE4E1] bg-[#E6F2F1] text-[#066963]',
-    accentClass: 'border-l-[#087F78]',
-    iconClass: 'text-[#087F78]',
-  },
-  UNCLEAR: {
-    label: 'Unclear',
-    description: 'Ambiguous or tentative statements that need clarification.',
-    icon: HelpCircle,
-    badgeClass: 'border-amber-200 bg-amber-50 text-amber-800',
-    accentClass: 'border-l-amber-500',
-    iconClass: 'text-amber-600',
-  },
-  MISSING: {
-    label: 'Missing',
-    description: 'Important details not mentioned in the client message.',
-    icon: AlertCircle,
-    badgeClass: 'border-rose-200 bg-rose-50 text-rose-700',
-    accentClass: 'border-l-rose-500',
-    iconClass: 'text-rose-600',
-  },
-};
-
-const PRIORITY_STYLES = {
-  HIGH: 'border-rose-200 bg-rose-50 text-rose-700',
-  MEDIUM: 'border-amber-200 bg-amber-50 text-amber-800',
-  LOW: 'border-[#E4DFD5] bg-[#F5F2EB] text-[#55606E]',
-};
-
 export default function Home() {
   const [text, setText] = useState('');
   const [projectType, setProjectType] = useState('Website');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
+  const [analyzedText, setAnalyzedText] = useState('');
+  const [resultKey, setResultKey] = useState(0);
   const [activeSampleId, setActiveSampleId] = useState(null);
   const abortRef = useRef(null);
   const resultsRef = useRef(null);
@@ -129,6 +93,8 @@ export default function Home() {
         controller.signal
       );
       setResult(response?.data || null);
+      setAnalyzedText(trimmed);
+      setResultKey((prev) => prev + 1);
       requestAnimationFrame(() => {
         resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       });
@@ -169,20 +135,10 @@ export default function Home() {
     }
     setText('');
     setResult(null);
+    setAnalyzedText('');
     setError('');
     setActiveSampleId(null);
     setLoading(false);
-  };
-
-  const requirements = result?.requirements || [];
-  const deliverables = result?.deliverables || [];
-  const questions = result?.questions || [];
-  const draftBrief = result?.draftBrief || null;
-
-  const groupedRequirements = {
-    CONFIRMED: requirements.filter((r) => r.category === 'CONFIRMED'),
-    UNCLEAR: requirements.filter((r) => r.category === 'UNCLEAR'),
-    MISSING: requirements.filter((r) => r.category === 'MISSING'),
   };
 
   const charCount = text.length;
@@ -323,21 +279,21 @@ export default function Home() {
         {error && (
           <div
             role="alert"
-            className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+            className="mt-4 flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
           >
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
             <span>{error}</span>
           </div>
         )}
       </section>
 
       {/* Output area */}
-      <div ref={resultsRef} className="mx-auto mt-8 max-w-4xl">
+      <div ref={resultsRef} className="mt-8">
         {/* Loading state */}
         {loading && (
           <section
             aria-live="polite"
-            className="flex flex-col items-center justify-center rounded-2xl border border-[#E4DFD5] bg-white px-6 py-16 text-center"
+            className="mx-auto flex max-w-4xl flex-col items-center justify-center rounded-2xl border border-[#E4DFD5] bg-white px-6 py-16 text-center"
           >
             <Loader2 className="h-8 w-8 animate-spin text-[#087F78]" />
             <h2 className="mt-4 font-display text-lg font-bold text-[#142131]">
@@ -351,7 +307,7 @@ export default function Home() {
 
         {/* Empty state */}
         {!loading && !result && !error && (
-          <section className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[#D5CFC2] bg-white/80 px-6 py-14 text-center">
+          <section className="mx-auto flex max-w-4xl flex-col items-center justify-center rounded-2xl border border-dashed border-[#D5CFC2] bg-white/80 px-6 py-14 text-center">
             <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#DCEAE8] bg-[#E6F2F1] text-[#087F78]">
               <FileText className="h-6 w-6" />
             </div>
@@ -364,254 +320,14 @@ export default function Home() {
           </section>
         )}
 
-        {/* Results state */}
+        {/* Results state: Two-column view */}
         {!loading && result && (
           <div className="space-y-6">
-            {/* Status header & counts */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E4DFD5] bg-white px-5 py-4">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h2 className="font-display text-lg font-bold text-[#142131]">
-                  Analysis Results
-                </h2>
-                <span className="rounded-full border border-[#E4DFD5] bg-[#F5F2EB] px-2.5 py-0.5 text-xs font-medium text-[#55606E]">
-                  {result.projectType}
-                </span>
-                {result.basicMode ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
-                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                    {result.notice || 'Basic mode used'}
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[#CBE4E1] bg-[#E6F2F1] px-2.5 py-0.5 text-xs font-semibold text-[#066963]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#087F78]" />
-                    {result.analysisSource === 'gemini'
-                      ? 'Gemini AI'
-                      : 'OpenAI'}
-                  </span>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
-                <span className="rounded-full bg-[#E6F2F1] px-2.5 py-1 text-[#066963]">
-                  {result.counts?.confirmed ?? 0} Confirmed
-                </span>
-                <span className="rounded-full bg-amber-50 px-2.5 py-1 text-amber-800">
-                  {result.counts?.unclear ?? 0} Unclear
-                </span>
-                <span className="rounded-full bg-rose-50 px-2.5 py-1 text-rose-700">
-                  {result.counts?.missing ?? 0} Missing
-                </span>
-              </div>
-            </div>
-
-            {/* Requirements grouped by Confirmed / Unclear / Missing */}
-            <div className="space-y-4">
-              {['CONFIRMED', 'UNCLEAR', 'MISSING'].map((category) => {
-                const meta = CATEGORY_META[category];
-                const Icon = meta.icon;
-                const items = groupedRequirements[category];
-
-                return (
-                  <section
-                    key={category}
-                    className="rounded-2xl border border-[#E4DFD5] bg-white p-5"
-                  >
-                    <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5">
-                        <Icon className={`h-5 w-5 shrink-0 ${meta.iconClass}`} />
-                        <div>
-                          <h3 className="font-display text-sm font-bold text-[#142131]">
-                            {meta.label} Requirements
-                          </h3>
-                          <p className="text-xs text-[#55606E]">{meta.description}</p>
-                        </div>
-                      </div>
-                      <span
-                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${meta.badgeClass}`}
-                      >
-                        {items.length}
-                      </span>
-                    </div>
-
-                    {items.length === 0 ? (
-                      <p className="rounded-xl border border-dashed border-[#E4DFD5] bg-[#FAF9F6] px-4 py-4 text-center text-xs text-[#7B8490]">
-                        No {meta.label.toLowerCase()} requirements identified.
-                      </p>
-                    ) : (
-                      <ul className="space-y-2.5">
-                        {items.map((req) => (
-                          <li
-                            key={req.id}
-                            className={`rounded-xl border border-[#E4DFD5] border-l-4 bg-[#FAF9F6] p-3.5 ${meta.accentClass}`}
-                          >
-                            <p className="text-sm font-medium leading-relaxed text-[#142131]">
-                              {req.text}
-                            </p>
-                            {req.originalQuote && (
-                              <div className="mt-2 flex items-start gap-2 rounded-lg border border-[#ECE7DD] bg-white px-3 py-2 text-xs text-[#55606E]">
-                                <Quote className="mt-0.5 h-3 w-3 shrink-0 text-[#087F78]" />
-                                <span className="italic">
-                                  &ldquo;{req.originalQuote}&rdquo;
-                                </span>
-                              </div>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </section>
-                );
-              })}
-            </div>
-
-            {/* Deliverables & Prioritised Questions */}
-            <div className="grid gap-5 md:grid-cols-2">
-              <section className="rounded-2xl border border-[#E4DFD5] bg-white p-5">
-                <div className="mb-3.5 flex items-center justify-between border-b border-[#EFEBE3] pb-2.5">
-                  <h3 className="flex items-center gap-2 font-display text-sm font-bold text-[#142131]">
-                    <Layers className="h-4 w-4 text-[#087F78]" />
-                    Deliverables
-                  </h3>
-                  <span className="text-xs font-semibold text-[#55606E]">
-                    {deliverables.length}
-                  </span>
-                </div>
-
-                {deliverables.length === 0 ? (
-                  <p className="text-xs italic text-[#7B8490]">
-                    No deliverables derived yet — clarify requirements to confirm scope.
-                  </p>
-                ) : (
-                  <ul className="space-y-2.5">
-                    {deliverables.map((item, idx) => (
-                      <li
-                        key={`${item.title}-${idx}`}
-                        className="flex items-start gap-2.5 rounded-xl border border-[#E4DFD5] bg-[#FAF9F6] px-3.5 py-2.5 text-sm font-medium text-[#142131]"
-                      >
-                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#E6F2F1] text-[11px] font-bold text-[#087F78]">
-                          {idx + 1}
-                        </span>
-                        <span>{item.title}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-
-              <section className="rounded-2xl border border-[#E4DFD5] bg-white p-5">
-                <div className="mb-3.5 flex items-center justify-between border-b border-[#EFEBE3] pb-2.5">
-                  <h3 className="flex items-center gap-2 font-display text-sm font-bold text-[#142131]">
-                    <MessageSquareText className="h-4 w-4 text-[#087F78]" />
-                    Prioritised Questions
-                  </h3>
-                  <span className="text-xs font-semibold text-[#55606E]">
-                    {questions.length}
-                  </span>
-                </div>
-
-                {questions.length === 0 ? (
-                  <p className="text-xs font-medium text-[#087F78]">
-                    No open questions — all key details are covered.
-                  </p>
-                ) : (
-                  <ul className="space-y-2.5">
-                    {questions.map((q, idx) => (
-                      <li
-                        key={q.id}
-                        className="rounded-xl border border-[#E4DFD5] bg-[#FAF9F6] p-3.5"
-                      >
-                        <div className="mb-1.5 flex items-center gap-2">
-                          <span
-                            className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
-                              PRIORITY_STYLES[q.priority] || PRIORITY_STYLES.MEDIUM
-                            }`}
-                          >
-                            {q.priority}
-                          </span>
-                          <span className="text-[11px] font-medium text-[#7B8490]">
-                            Q{idx + 1}
-                          </span>
-                        </div>
-                        <p className="text-sm font-medium leading-snug text-[#142131]">
-                          {q.question}
-                        </p>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-            </div>
-
-            {/* Draft Brief */}
-            {draftBrief && (
-              <article className="overflow-hidden rounded-2xl border border-[#E4DFD5] bg-white shadow-[0_6px_24px_-14px_rgba(20,33,49,0.12)]">
-                <div className="border-b-4 border-[#087F78] bg-[#142131] px-5 py-5 text-white sm:px-7">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7FD3CD]">
-                        Draft Project Brief
-                      </p>
-                      <h3 className="mt-1 font-display text-xl font-bold tracking-tight">
-                        {draftBrief.title}
-                      </h3>
-                    </div>
-                    <span className="rounded-full border border-white/20 bg-white/10 px-3 py-1 text-[11px] font-medium text-slate-200">
-                      Not saved to database
-                    </span>
-                  </div>
-                </div>
-
-                <div className="space-y-5 p-5 sm:p-7">
-                  <p className="text-sm leading-relaxed text-[#384352]">
-                    {draftBrief.summary}
-                  </p>
-
-                  {draftBrief.confirmedRequirements.length > 0 && (
-                    <div>
-                      <h4 className="mb-2 text-xs font-bold uppercase tracking-[0.1em] text-[#087F78]">
-                        Confirmed Scope
-                      </h4>
-                      <ul className="list-disc space-y-1 pl-5 text-sm text-[#142131]">
-                        {draftBrief.confirmedRequirements.map((item) => (
-                          <li key={item.id}>{item.text}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {draftBrief.deliverables.length > 0 && (
-                    <div>
-                      <h4 className="mb-2 text-xs font-bold uppercase tracking-[0.1em] text-[#087F78]">
-                        Planned Deliverables
-                      </h4>
-                      <ul className="list-disc space-y-1 pl-5 text-sm text-[#142131]">
-                        {draftBrief.deliverables.map((item, idx) => (
-                          <li key={`${item.title}-${idx}`}>{item.title}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {draftBrief.unresolvedRequirements.length > 0 && (
-                    <div>
-                      <h4 className="mb-2 text-xs font-bold uppercase tracking-[0.1em] text-amber-700">
-                        Open Items to Confirm
-                      </h4>
-                      <ul className="list-disc space-y-1 pl-5 text-sm text-[#384352]">
-                        {draftBrief.unresolvedRequirements.map((item) => (
-                          <li key={item.id}>
-                            <span className="font-semibold text-[#142131]">
-                              [{item.category}]
-                            </span>{' '}
-                            {item.text}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              </article>
-            )}
+            <AnalysisResultView
+              key={resultKey}
+              result={result}
+              analyzedText={analyzedText}
+            />
 
             {/* Link to dashboard for saving & PDF export */}
             <div className="flex flex-col items-start justify-between gap-3 rounded-2xl border border-[#E4DFD5] bg-[#FAF9F6] px-5 py-4 sm:flex-row sm:items-center">

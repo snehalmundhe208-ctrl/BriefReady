@@ -30,3 +30,31 @@
     font-family: var(--font-display);
   }
 }
+
+@keyframes briefready-flash-green {
+  0% {
+    box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.55);
+    background-color: #dcfce7;
+  }
+  100% {
+    box-shadow: 0 0 0 10px rgba(22, 163, 74, 0);
+  }
+}
+
+@keyframes briefready-flash-amber {
+  0% {
+    box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.55);
+    background-color: #fef3c7;
+  }
+  100% {
+    box-shadow: 0 0 0 10px rgba(217, 119, 6, 0);
+  }
+}
+
+.flash-confirmed {
+  animation: briefready-flash-green 1.2s ease-out;
+}
+
+.flash-unclear {
+  animation: briefready-flash-amber 1.2s ease-out;
+}
