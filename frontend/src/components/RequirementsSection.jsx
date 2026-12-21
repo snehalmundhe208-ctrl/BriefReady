@@ -3,11 +3,12 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   HelpCircle,
   Loader2,
   Pencil,
   Plus,
-  Quote,
   Trash2,
   X,
 } from 'lucide-react';
@@ -17,24 +18,21 @@ const CATEGORY_META = {
     label: 'Confirmed',
     description: 'Clear, agreed requirements ready for the final brief.',
     icon: CheckCircle2,
-    badgeClass: 'border-[#CBE4E1] bg-[#E6F2F1] text-[#066963]',
-    accentClass: 'border-l-[#087F78]',
+    badgeClass: 'border-[#B8DCD8] bg-[#E6F2F1] text-[#055651]',
     headerClass: 'text-[#087F78]',
   },
   UNCLEAR: {
     label: 'Unclear',
     description: 'Ambiguous requirements needing client clarification.',
     icon: HelpCircle,
-    badgeClass: 'border-amber-200 bg-amber-50 text-amber-800',
-    accentClass: 'border-l-amber-500',
+    badgeClass: 'border-amber-300 bg-amber-50 text-amber-900',
     headerClass: 'text-amber-700',
   },
   MISSING: {
     label: 'Missing',
     description: 'Essential project details not yet provided by the client.',
     icon: AlertCircle,
-    badgeClass: 'border-rose-200 bg-rose-50 text-rose-700',
-    accentClass: 'border-l-rose-500',
+    badgeClass: 'border-rose-300 bg-rose-50 text-rose-800',
     headerClass: 'text-rose-700',
   },
 };
@@ -45,12 +43,7 @@ const SOURCE_LABELS = {
   MANUAL: 'Manual',
 };
 
-function RequirementCard({
-  requirement,
-  onSave,
-  onDelete,
-  busyId,
-}) {
+function RequirementRow({ requirement, onSave, onDelete, busyId }) {
   const [editing, setEditing] = useState(false);
   const [draftText, setDraftText] = useState(requirement.text);
   const [draftCategory, setDraftCategory] = useState(requirement.category);
@@ -59,6 +52,7 @@ function RequirementCard({
 
   const isBusy = busyId === requirement.id;
   const meta = CATEGORY_META[requirement.category] || CATEGORY_META.UNCLEAR;
+  const StatusIcon = meta.icon;
 
   const startEdit = () => {
     setDraftText(requirement.text);
@@ -97,38 +91,36 @@ function RequirementCard({
   };
 
   return (
-    <article
-      className={`rounded-xl border border-[#E4DFD5] border-l-4 bg-white p-4 shadow-[0_1px_3px_rgba(20,33,49,0.03)] ${meta.accentClass}`}
-    >
+    <div className="px-5 py-4 transition-colors hover:bg-[#FAF9F6]/70">
       {editing ? (
-        <div className="space-y-3">
+        <div className="space-y-3 rounded-xl border border-[#DCEAE8] bg-[#FAF9F6] p-4">
           {validationError && (
-            <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">
+            <p className="rounded-[10px] border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-800">
               {validationError}
             </p>
           )}
 
           <div>
-            <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-[#55606E]">
-              Requirement Text
+            <label className="mb-1 block text-xs font-semibold text-[#142131]">
+              Requirement text
             </label>
             <textarea
-              rows={3}
+              rows={2}
               value={draftText}
               onChange={(e) => setDraftText(e.target.value)}
-              className="w-full rounded-xl border border-[#D7D1C5] bg-white px-3 py-2 text-sm text-[#142131] focus:border-[#087F78] focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
+              className="w-full max-w-[75ch] rounded-[10px] border border-[#D7D1C5] bg-white px-3 py-2 text-sm text-[#142131] focus:border-[#087F78] focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
             />
           </div>
 
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
-              <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-[#55606E]">
+              <label className="mb-1 block text-xs font-semibold text-[#142131]">
                 Category
               </label>
               <select
                 value={draftCategory}
                 onChange={(e) => setDraftCategory(e.target.value)}
-                className="rounded-xl border border-[#D7D1C5] bg-white px-3 py-2 text-sm font-medium text-[#142131] focus:border-[#087F78] focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
+                className="min-h-[40px] rounded-[10px] border border-[#D7D1C5] bg-white px-3 py-2 text-sm font-medium text-[#142131] focus:border-[#087F78] focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
               >
                 <option value="CONFIRMED">Confirmed</option>
                 <option value="UNCLEAR">Unclear</option>
@@ -141,21 +133,21 @@ function RequirementCard({
                 type="button"
                 onClick={cancelEdit}
                 disabled={isBusy}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D7D1C5] bg-white px-3 py-1.5 text-xs font-semibold text-[#142131] transition-colors hover:bg-[#F5F2EB] disabled:opacity-60"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[10px] border border-[#D7D1C5] bg-white px-3 py-1.5 text-xs font-semibold text-[#142131] transition-colors hover:bg-[#F5F2EB] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F78] disabled:opacity-60"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleSave}
                 disabled={isBusy}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#087F78] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#066963] disabled:opacity-60"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[10px] bg-[#087F78] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#066963] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F78] disabled:opacity-60"
               >
                 {isBusy ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 ) : (
-                  <Check className="h-3.5 w-3.5" />
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
                 Save
               </button>
@@ -163,107 +155,103 @@ function RequirementCard({
           </div>
 
           {requirement.originalQuote && (
-            <div className="rounded-lg border border-[#EBE6DC] bg-[#F5F2EB]/70 px-3 py-2 text-xs text-[#55606E]">
-              <span className="font-semibold text-[#142131]">
-                Preserved client quote:{' '}
-              </span>
-              <span className="italic">&ldquo;{requirement.originalQuote}&rdquo;</span>
-            </div>
+            <blockquote className="max-w-[70ch] border-l-2 border-[#087F78] pl-3 text-xs italic leading-relaxed text-[#55606E]">
+              &ldquo;{requirement.originalQuote}&rdquo;
+            </blockquote>
           )}
         </div>
       ) : (
-        <div className="space-y-2.5">
-          <div className="flex items-start justify-between gap-3">
-            <p className="text-sm font-medium leading-relaxed text-[#142131]">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${meta.badgeClass}`}
+              >
+                <StatusIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>{meta.label}</span>
+              </span>
+
+              <span className="text-xs text-[#55606E]">
+                {SOURCE_LABELS[requirement.source] || requirement.source}
+              </span>
+
+              {requirement.isEdited && (
+                <span className="rounded-full border border-[#CBE4E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#055651]">
+                  Edited
+                </span>
+              )}
+            </div>
+
+            <p className="max-w-[75ch] text-sm font-medium leading-relaxed text-[#142131]">
               {requirement.text}
             </p>
 
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={startEdit}
-                disabled={isBusy}
-                className="rounded-lg p-1.5 text-[#55606E] transition-colors hover:bg-[#F5F2EB] hover:text-[#142131]"
-                title="Edit requirement"
-                aria-label="Edit requirement"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-              </button>
+            {requirement.originalQuote && (
+              <blockquote className="max-w-[70ch] border-l-2 border-[#087F78] pl-3 text-xs italic leading-relaxed text-[#55606E]">
+                &ldquo;{requirement.originalQuote}&rdquo;
+              </blockquote>
+            )}
 
-              {confirmDelete ? (
-                <div className="flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1">
-                  <button
-                    type="button"
-                    onClick={handleDelete}
-                    disabled={isBusy}
-                    className="text-[11px] font-semibold text-rose-700 hover:underline"
-                  >
-                    {isBusy ? 'Removing…' : 'Confirm'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(false)}
-                    className="text-[11px] text-[#55606E] hover:text-[#142131]"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
+            {requirement.isEdited &&
+              requirement.originalText &&
+              requirement.originalText !== requirement.text && (
+                <p className="max-w-[70ch] text-xs text-[#55606E]">
+                  <span className="font-medium text-[#142131]">Original wording:</span>{' '}
+                  {requirement.originalText}
+                  {requirement.originalCategory &&
+                  requirement.originalCategory !== requirement.category
+                    ? ` (${requirement.originalCategory})`
+                    : ''}
+                </p>
+              )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={startEdit}
+              disabled={isBusy}
+              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-[10px] text-[#55606E] transition-colors hover:bg-[#F5F2EB] hover:text-[#142131] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F78]"
+              title="Edit requirement"
+              aria-label="Edit requirement"
+            >
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+
+            {confirmDelete ? (
+              <div className="flex items-center gap-1.5 rounded-[10px] border border-rose-200 bg-rose-50 px-2.5 py-1">
                 <button
                   type="button"
-                  onClick={() => setConfirmDelete(true)}
+                  onClick={handleDelete}
                   disabled={isBusy}
-                  className="rounded-lg p-1.5 text-[#55606E] transition-colors hover:bg-rose-50 hover:text-rose-700"
-                  title="Remove requirement"
-                  aria-label="Remove requirement"
+                  className="text-xs font-semibold text-rose-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F78]"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
+                  {isBusy ? 'Removing…' : 'Confirm'}
                 </button>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${meta.badgeClass}`}
-            >
-              {meta.label}
-            </span>
-            <span className="rounded-full border border-[#E4DFD5] bg-[#F5F2EB] px-2 py-0.5 text-[11px] font-medium text-[#55606E]">
-              {SOURCE_LABELS[requirement.source] || requirement.source}
-            </span>
-            {requirement.isEdited && (
-              <span className="rounded-full border border-[#CBE4E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#087F78]">
-                Edited
-              </span>
-            )}
-          </div>
-
-          {requirement.originalQuote && (
-            <div className="flex items-start gap-2 rounded-lg border border-[#ECE7DD] bg-[#F5F2EB]/65 px-3 py-2 text-xs text-[#55606E]">
-              <Quote className="mt-0.5 h-3 w-3 shrink-0 text-[#087F78]" />
-              <div>
-                <span className="font-semibold text-[#142131]">Client quote: </span>
-                <span className="italic">&ldquo;{requirement.originalQuote}&rdquo;</span>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  className="text-xs text-[#55606E] hover:text-[#142131] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F78]"
+                >
+                  Cancel
+                </button>
               </div>
-            </div>
-          )}
-
-          {requirement.isEdited &&
-            requirement.originalText &&
-            requirement.originalText !== requirement.text && (
-              <p className="text-[11px] text-[#7B8490]">
-                <span className="font-medium">Original wording:</span>{' '}
-                {requirement.originalText}
-                {requirement.originalCategory &&
-                requirement.originalCategory !== requirement.category
-                  ? ` (${requirement.originalCategory})`
-                  : ''}
-              </p>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                disabled={isBusy}
+                className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-[10px] text-[#55606E] transition-colors hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F78]"
+                title="Remove requirement"
+                aria-label="Remove requirement"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
             )}
+          </div>
         </div>
       )}
-    </article>
+    </div>
   );
 }
 
@@ -280,11 +268,19 @@ export function RequirementsSection({
   const [addError, setAddError] = useState('');
   const [adding, setAdding] = useState(false);
   const [busyId, setBusyId] = useState(null);
+  const [collapsedGroups, setCollapsedGroups] = useState({});
 
   const grouped = {
     CONFIRMED: requirements.filter((r) => r.category === 'CONFIRMED'),
     UNCLEAR: requirements.filter((r) => r.category === 'UNCLEAR'),
     MISSING: requirements.filter((r) => r.category === 'MISSING'),
+  };
+
+  const toggleGroup = (category) => {
+    setCollapsedGroups((prev) => ({
+      ...prev,
+      [category]: !prev[category],
+    }));
   };
 
   const handleAdd = async (event) => {
@@ -341,20 +337,20 @@ export function RequirementsSection({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="font-display text-lg font-bold text-[#142131]">
-            Review &amp; Edit Requirements
+            Review and edit requirements
           </h3>
-          <p className="text-xs text-[#55606E]">
-            Original client quotes and initial wording are preserved separately from your edits.
+          <p className="mt-0.5 text-sm text-[#55606E]">
+            Client quotes stay attached beneath each requirement as source evidence.
           </p>
         </div>
 
         <button
           type="button"
           onClick={() => setShowAddForm((prev) => !prev)}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[#142131] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#087F78]"
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[10px] border border-[#D7D1C5] bg-white px-4 py-2 text-xs font-semibold text-[#142131] transition-colors hover:bg-[#F5F2EB] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F78] focus-visible:ring-offset-2"
         >
-          <Plus className="h-4 w-4" />
-          Add Requirement
+          <Plus className="h-4 w-4 text-[#087F78]" aria-hidden="true" />
+          Add requirement
         </button>
       </div>
 
@@ -362,11 +358,11 @@ export function RequirementsSection({
       {showAddForm && (
         <form
           onSubmit={handleAdd}
-          className="space-y-3 rounded-2xl border border-[#CBE4E1] bg-white p-5 shadow-sm"
+          className="space-y-3 rounded-2xl border border-[#CBE4E1] bg-white p-5 shadow-[0_8px_24px_-14px_rgba(20,33,49,0.1)]"
         >
           <div className="flex items-center justify-between">
             <h4 className="font-display text-sm font-bold text-[#142131]">
-              New Requirement
+              New requirement
             </h4>
             <button
               type="button"
@@ -381,21 +377,21 @@ export function RequirementsSection({
           </div>
 
           {addError && (
-            <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+            <p className="rounded-[10px] border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
               {addError}
             </p>
           )}
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-[#142131]">
-              Requirement Description <span className="text-rose-600">*</span>
+              Requirement description <span className="text-rose-700">*</span>
             </label>
             <textarea
               rows={2}
               value={newText}
               onChange={(e) => setNewText(e.target.value)}
               placeholder="Describe the requirement clearly..."
-              className="w-full rounded-xl border border-[#D7D1C5] bg-white px-3 py-2 text-sm text-[#142131] focus:border-[#087F78] focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
+              className="w-full rounded-[10px] border border-[#D7D1C5] bg-white px-3 py-2 text-sm text-[#142131] focus:border-[#087F78] focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
             />
           </div>
 
@@ -407,7 +403,7 @@ export function RequirementsSection({
               <select
                 value={newCategory}
                 onChange={(e) => setNewCategory(e.target.value)}
-                className="w-full rounded-xl border border-[#D7D1C5] bg-white px-3 py-2 text-sm text-[#142131] focus:border-[#087F78] focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
+                className="w-full min-h-[40px] rounded-[10px] border border-[#D7D1C5] bg-white px-3 py-2 text-sm text-[#142131] focus:border-[#087F78] focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
               >
                 <option value="CONFIRMED">Confirmed</option>
                 <option value="UNCLEAR">Unclear</option>
@@ -417,15 +413,15 @@ export function RequirementsSection({
 
             <div>
               <label className="mb-1 block text-xs font-semibold text-[#142131]">
-                Original Client Quote{' '}
-                <span className="font-normal text-[#7B8490]">(optional)</span>
+                Original client quote{' '}
+                <span className="font-normal text-[#55606E]">(optional)</span>
               </label>
               <input
                 type="text"
                 value={newQuote}
                 onChange={(e) => setNewQuote(e.target.value)}
                 placeholder="Exact quote from client message or call"
-                className="w-full rounded-xl border border-[#D7D1C5] bg-white px-3 py-2 text-sm text-[#142131] focus:border-[#087F78] focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
+                className="w-full min-h-[40px] rounded-[10px] border border-[#D7D1C5] bg-white px-3 py-2 text-sm text-[#142131] focus:border-[#087F78] focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
               />
             </div>
           </div>
@@ -437,67 +433,80 @@ export function RequirementsSection({
                 setShowAddForm(false);
                 setAddError('');
               }}
-              className="rounded-lg border border-[#D7D1C5] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#142131] hover:bg-[#F5F2EB]"
+              className="inline-flex min-h-[40px] items-center rounded-[10px] border border-[#D7D1C5] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#142131] hover:bg-[#F5F2EB]"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={adding}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#087F78] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#066963] disabled:opacity-60"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[10px] bg-[#087F78] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#066963] disabled:opacity-60"
             >
               {adding && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              Save Requirement
+              Save requirement
             </button>
           </div>
         </form>
       )}
 
-      {/* Three category groups */}
+      {/* Three category groups as flat ledger sections */}
       {['CONFIRMED', 'UNCLEAR', 'MISSING'].map((category) => {
         const meta = CATEGORY_META[category];
         const Icon = meta.icon;
         const items = grouped[category];
+        const isCollapsed = Boolean(collapsedGroups[category]);
 
         return (
           <section
             key={category}
-            className="rounded-2xl border border-[#E4DFD5] bg-[#FAF9F6] p-4 sm:p-5"
+            className="overflow-hidden rounded-2xl border border-[#E4DFD5] bg-white shadow-[0_6px_24px_-14px_rgba(20,33,49,0.08)]"
           >
-            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              aria-expanded={!isCollapsed}
+              onClick={() => toggleGroup(category)}
+              className="flex w-full items-center justify-between gap-3 border-b border-[#EFEBE3] bg-[#FAF9F6] px-5 py-3.5 text-left transition-colors hover:bg-[#F5F2EB]/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#087F78]"
+            >
               <div className="flex items-center gap-2.5">
-                <Icon className={`h-5 w-5 ${meta.headerClass}`} />
+                {isCollapsed ? (
+                  <ChevronRight className="h-4 w-4 shrink-0 text-[#55606E]" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 shrink-0 text-[#55606E]" aria-hidden="true" />
+                )}
+                <Icon className={`h-4 w-4 shrink-0 ${meta.headerClass}`} aria-hidden="true" />
                 <div>
                   <h4 className="font-display text-sm font-bold text-[#142131]">
-                    {meta.label} Requirements
+                    {meta.label} requirements
                   </h4>
                   <p className="text-xs text-[#55606E]">{meta.description}</p>
                 </div>
               </div>
 
               <span
-                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${meta.badgeClass}`}
+                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold tabular-nums ${meta.badgeClass}`}
               >
                 {items.length}
               </span>
-            </div>
+            </button>
 
-            {items.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[#D7D1C5] bg-white/70 px-4 py-6 text-center text-xs text-[#7B8490]">
-                No {meta.label.toLowerCase()} requirements yet.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {items.map((req) => (
-                  <RequirementCard
-                    key={req.id}
-                    requirement={req}
-                    onSave={handleSave}
-                    onDelete={handleDelete}
-                    busyId={busyId}
-                  />
-                ))}
-              </div>
+            {!isCollapsed && (
+              items.length === 0 ? (
+                <div className="px-5 py-6 text-center text-xs text-[#55606E]">
+                  No {meta.label.toLowerCase()} requirements yet.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#EFEBE3]">
+                  {items.map((req) => (
+                    <RequirementRow
+                      key={req.id}
+                      requirement={req}
+                      onSave={handleSave}
+                      onDelete={handleDelete}
+                      busyId={busyId}
+                    />
+                  ))}
+                </div>
+              )
             )}
           </section>
         );

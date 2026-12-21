@@ -1,7 +1,7 @@
 import { prisma } from '../config/prisma.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { analyzeRequirements } from './aiAnalysis.service.js';
-import { syncBriefIfExists } from './brief.service.js';
+import { enrichBriefWithStructuredFields, syncBriefIfExists } from './brief.service.js';
 
 export async function listProjects() {
   const projects = await prisma.project.findMany({
@@ -85,6 +85,10 @@ export async function getProjectById(id) {
       brief: true,
     },
   });
+
+  if (project?.brief) {
+    project.brief = enrichBriefWithStructuredFields(project.brief);
+  }
 
   return project;
 }

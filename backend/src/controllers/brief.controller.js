@@ -37,6 +37,24 @@ export async function getBrief(req, res, next) {
   }
 }
 
+export async function updateBriefFields(req, res, next) {
+  try {
+    const payload = req.validatedBody || {};
+    const updates =
+      payload.fieldOverrides && typeof payload.fieldOverrides === 'object'
+        ? payload.fieldOverrides
+        : payload;
+
+    const brief = await briefService.updateBriefFieldOverrides(req.params.id, updates);
+    res.status(200).json({
+      success: true,
+      data: brief,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
 export async function exportBriefPdf(req, res, next) {
   try {
     const briefWithProject = await briefService.getProjectBrief(req.params.id);

@@ -1,44 +1,31 @@
 import { prisma } from '../config/prisma.js';
 import { AppError } from '../middleware/errorHandler.js';
+import {
+  applyFieldOverrideUpdates,
+  areFieldOverridesEqual,
+  buildStructuredFields,
+  mergeFieldOverrides,
+  normalizeFieldOverrides,
+} from './briefFields.js';
 
-const DELIVERABLE_KEYWORDS = [
-  { match: /(dashboard|portal|web app|website|app|platform)/i, label: 'Responsive web application interface' },
-  { match: /(mobile|ios|android)/i, label: 'Mobile-friendly experience / responsive layouts' },
-  { match: /(auth|login|role|permission|admin)/i, label: 'User roles and access control specification' },
-  { match: /(api|integrat|webhook|crm|payment|stripe|slack)/i, label: 'API and third-party integration specification' },
-  { match: /(design|wireframe|brand|ui|ux|theme)/i, label: 'UI/UX wireframes and design system' },
-  { match: /(report|export|pdf|csv|analytics|metric)/i, label: 'Reporting and document export capabilities' },
-  { match: /(timeline|milestone|launch|phase)/i, label: 'Phased delivery roadmap and launch checklist' },
-];
+export function enrichBriefWithStructuredFields(brief) {
+  if (!brief) return null;
 
-export function deriveDeliverables(confirmedRequirements) {
-  const deliverables = [];
-  const seen = new Set();
+  const confirmed = Array.isArray(brief.confirmedRequirements)
+    ? brief.confirmedRequirements
+    : [];
+  const unresolved = Array.isArray(brief.unresolvedRequirements)
+    ? brief.unresolvedRequirements
+    : [];
 
-  for (const req of confirmedRequirements) {
-    for (const rule of DELIVERABLE_KEYWORDS) {
-      if (rule.match.test(req.text) && !seen.has(rule.label)) {
-        seen.add(rule.label);
-        deliverables.push({
-          title: rule.label,
-          sourceRequirementId: req.id,
-        });
-      }
-    }
-  }
+  const baseStructured = buildStructuredFields([...confirmed, ...unresolved]);
+  const structuredFields = mergeFieldOverrides(baseStructured, brief.fieldOverrides);
 
-  if (deliverables.length === 0 && confirmedRequirements.length > 0) {
-    deliverables.push({
-      title: 'Structured project scope and functional specification',
-      sourceRequirementId: confirmedRequirements[0].id,
-    });
-    deliverables.push({
-      title: 'Implementation plan based on confirmed requirements',
-      sourceRequirementId: confirmedRequirements[0].id,
-    });
-  }
-
-  return deliverables;
+  return {
+    ...brief,
+    fieldOverrides: structuredFields.fieldOverrides,
+    structuredFields,
+  };
 }
 
 export function buildBriefSnapshot(project) {
@@ -72,7 +59,18 @@ export function buildBriefSnapshot(project) {
     updatedAt: r.updatedAt,
   }));
 
-  const deliverables = deriveDeliverables(confirmedRequirements);
+  const structuredFields = buildStructuredFields(requirements);
+
+  // Deliverables come strictly from CONFIRMED requirements in Deliverable and Features,
+  // preserving the client's own wording and supporting originalQuote.
+  const deliverables = structuredFields.deliverablesChecklist.map((item) => ({
+    requirementId: item.requirementId,
+    text: item.text,
+    quote: item.quote,
+    originalQuote: item.quote,
+    fieldKey: item.fieldKey,
+    fieldLabel: item.fieldLabel,
+  }));
 
   const clientQuestions = questions.map((q) => {
     const latestResponse =
@@ -107,6 +105,7 @@ export function buildBriefSnapshot(project) {
     deliverables,
     unresolvedRequirements,
     clientQuestions,
+    structuredFields,
     generatedFromSnapshotAt: new Date(),
   };
 }
@@ -139,32 +138,38 @@ export async function generateProjectBrief(projectId) {
       throw new AppError('Project not found', 404, 'PROJECT_NOT_FOUND');
     }
 
-    const snapshot = buildBriefSnapshot(project);
+    const { structuredFields: _structured, ...dbSnapshot } = buildBriefSnapshot(project);
     const nextVersion = project.brief ? project.brief.version + 1 : 1;
+    const preservedOverrides = normalizeFieldOverrides(project.brief?.fieldOverrides);
 
-    return tx.projectBrief.upsert({
+    const saved = await tx.projectBrief.upsert({
       where: { projectId },
       create: {
         projectId,
         version: nextVersion,
-        ...snapshot,
+        ...dbSnapshot,
+        fieldOverrides: preservedOverrides,
       },
       update: {
         version: nextVersion,
-        ...snapshot,
+        ...dbSnapshot,
+        fieldOverrides: preservedOverrides,
       },
     });
+
+    return enrichBriefWithStructuredFields(saved);
   }, { timeout: 15000, maxWait: 10000 });
 }
 
 /**
  * Refreshes an existing brief snapshot after edits or approved client updates
- * so both the Final Brief view and PDF export always reflect the latest saved data.
+ * so both the Final Brief view and PDF export always reflect the latest saved data,
+ * while preserving any manual fieldOverrides.
  */
 export async function syncBriefIfExists(tx, projectId) {
   const existing = await tx.projectBrief.findUnique({
     where: { projectId },
-    select: { id: true, version: true },
+    select: { id: true, version: true, fieldOverrides: true },
   });
 
   if (!existing) {
@@ -176,14 +181,52 @@ export async function syncBriefIfExists(tx, projectId) {
     return null;
   }
 
-  const snapshot = buildBriefSnapshot(project);
-  return tx.projectBrief.update({
+  const { structuredFields: _structured, ...dbSnapshot } = buildBriefSnapshot(project);
+  const preservedOverrides = normalizeFieldOverrides(existing.fieldOverrides);
+
+  const updated = await tx.projectBrief.update({
     where: { projectId },
     data: {
       version: existing.version + 1,
-      ...snapshot,
+      ...dbSnapshot,
+      fieldOverrides: preservedOverrides,
     },
   });
+
+  return enrichBriefWithStructuredFields(updated);
+}
+
+export async function updateBriefFieldOverrides(projectId, updates) {
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.projectBrief.findUnique({
+      where: { projectId },
+    });
+
+    if (!existing) {
+      throw new AppError(
+        'No project brief has been generated yet for this project.',
+        404,
+        'BRIEF_NOT_FOUND'
+      );
+    }
+
+    const nextOverrides = applyFieldOverrideUpdates(existing.fieldOverrides, updates);
+    const changed = !areFieldOverridesEqual(existing.fieldOverrides, nextOverrides);
+
+    if (!changed) {
+      return enrichBriefWithStructuredFields(existing);
+    }
+
+    const updated = await tx.projectBrief.update({
+      where: { projectId },
+      data: {
+        fieldOverrides: nextOverrides,
+        version: existing.version + 1,
+      },
+    });
+
+    return enrichBriefWithStructuredFields(updated);
+  }, { timeout: 15000, maxWait: 10000 });
 }
 
 export async function getProjectBrief(projectId) {
@@ -203,5 +246,5 @@ export async function getProjectBrief(projectId) {
     },
   });
 
-  return brief;
+  return enrichBriefWithStructuredFields(brief);
 }

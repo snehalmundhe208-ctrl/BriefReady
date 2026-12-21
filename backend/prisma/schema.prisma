@@ -118,6 +118,7 @@ model ProjectBrief {
   deliverables            Json
   unresolvedRequirements  Json     @map("unresolved_requirements")
   clientQuestions         Json     @map("client_questions")
+  fieldOverrides          Json?    @map("field_overrides")
   generatedFromSnapshotAt DateTime @default(now()) @map("generated_from_snapshot_at")
   createdAt               DateTime @default(now()) @map("created_at")
   updatedAt               DateTime @updatedAt @map("updated_at")

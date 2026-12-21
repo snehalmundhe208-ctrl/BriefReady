@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BarChart3,
   CheckCircle2,
   ClipboardList,
   Database,
   FileText,
+  FlaskConical,
   FolderOpen,
   Loader2,
   MessageSquareText,
@@ -18,11 +20,16 @@ import { fetchHealthStatus } from '../services/healthService.js';
 import { CreateProjectModal } from '../components/CreateProjectModal.jsx';
 import { RequirementsSection } from '../components/RequirementsSection.jsx';
 import { ClientResponsesSection } from '../components/ClientResponsesSection.jsx';
+import { CoverageSection } from '../components/CoverageSection.jsx';
+import { TestCasesSection } from '../components/TestCasesSection.jsx';
 import { FinalBriefSection } from '../components/FinalBriefSection.jsx';
+import { computeCoverage, computeReadinessFromCounts } from '../utils/coverage.js';
 
 const TABS = [
   { id: 'requirements', label: 'Requirements', icon: ClipboardList },
   { id: 'responses', label: 'Client Responses', icon: MessageSquareText },
+  { id: 'coverage', label: 'Coverage', icon: BarChart3 },
+  { id: 'testCases', label: 'Test Cases', icon: FlaskConical },
   { id: 'brief', label: 'Final Brief & PDF', icon: FileText },
 ];
 
@@ -85,10 +92,17 @@ export default function Dashboard() {
   // Brief & PDF states
   const [generatingBrief, setGeneratingBrief] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [briefError, setBriefError] = useState('');
+
+  // Draft Test Cases states (keyed by projectId, not persisted to DB)
+  const [testCasesByProject, setTestCasesByProject] = useState({});
+  const [generatingTestCases, setGeneratingTestCases] = useState(false);
+  const [testCasesError, setTestCasesError] = useState('');
 
   // Live AI provider status (non-secret metadata from /api/health)
   const [aiConfig, setAiConfig] = useState(null);
   const [lastAnalyzer, setLastAnalyzer] = useState(null);
+  const rawNotesRef = useRef(null);
 
   const notify = useCallback((type, message) => {
     setNotification({ type, message });
@@ -155,6 +169,8 @@ export default function Dashboard() {
   }, [loadProjects]);
 
   useEffect(() => {
+    setBriefError('');
+    setTestCasesError('');
     if (selectedProjectId) {
       loadProjectDetail(selectedProjectId);
       setEditingMeta(false);
@@ -368,21 +384,42 @@ export default function Dashboard() {
   const handleGenerateBrief = async () => {
     if (!activeProject) return;
     setGeneratingBrief(true);
+    setBriefError('');
     try {
       await projectService.generateBrief(activeProject.id);
       await refreshActive();
       setActiveTab('brief');
       notify('success', 'Final project brief generated from the latest saved requirements.');
     } catch (error) {
-      notify('error', error.message || 'Could not generate final brief.');
+      const message = error.message || 'Could not generate final brief.';
+      setBriefError(message);
+      notify('error', message);
     } finally {
       setGeneratingBrief(false);
     }
   };
 
+  const handleSaveBriefField = async (fieldKey, value) => {
+    if (!activeProject) return null;
+    setBriefError('');
+    const res = await projectService.updateBriefFields(activeProject.id, {
+      [fieldKey]: value,
+    });
+    const updatedBrief = res?.data || null;
+    if (updatedBrief) {
+      setActiveProject((prev) => (prev ? { ...prev, brief: updatedBrief } : prev));
+    }
+    projectService
+      .listProjects()
+      .then((listRes) => setProjects(listRes?.data || []))
+      .catch(() => {});
+    return updatedBrief;
+  };
+
   const handleExportPdf = async () => {
     if (!activeProject || !activeProject.brief) return;
     setExportingPdf(true);
+    setBriefError('');
     try {
       const { filename } = await projectService.exportBriefPdf(
         activeProject.id,
@@ -390,33 +427,93 @@ export default function Dashboard() {
       );
       notify('success', `Exported PDF: ${filename}`);
     } catch (error) {
-      notify('error', error.message || 'Could not export PDF.');
+      const message = error.message || 'Could not export PDF.';
+      setBriefError(message);
+      notify('error', message);
     } finally {
       setExportingPdf(false);
     }
   };
 
+  const handleGenerateTestCases = async () => {
+    if (!activeProject) return;
+    setGeneratingTestCases(true);
+    setTestCasesError('');
+    try {
+      const res = await projectService.generateTestCases(activeProject.id);
+      const payload = res?.data;
+      const stampedCases = (payload?.testCases || []).map((tc, idx) => ({
+        ...tc,
+        localId: `tc-${Date.now()}-${idx}`,
+      }));
+      setTestCasesByProject((prev) => ({
+        ...prev,
+        [activeProject.id]: {
+          source: payload?.source || 'ai',
+          requirements: payload?.requirements || [],
+          testCases: stampedCases,
+        },
+      }));
+      if (payload?.source === 'fallback') {
+        notify('warning', 'AI was unavailable. Basic template test cases were generated.');
+      } else {
+        notify('success', `Generated ${stampedCases.length} draft test cases.`);
+      }
+    } catch (error) {
+      const message = error.message || 'Could not generate draft test cases.';
+      setTestCasesError(message);
+      notify('error', message);
+    } finally {
+      setGeneratingTestCases(false);
+    }
+  };
+
+  const handleUpdateTestCases = (nextCases) => {
+    if (!activeProject) return;
+    setTestCasesByProject((prev) => ({
+      ...prev,
+      [activeProject.id]: {
+        ...(prev[activeProject.id] || { source: 'ai', requirements: [] }),
+        testCases: nextCases,
+      },
+    }));
+  };
+
   const requirements = activeProject?.requirements || [];
   const questions = activeProject?.questions || [];
+  const confirmedRequirements = requirements.filter((r) => r.category === 'CONFIRMED');
+  const currentTestCaseData = activeProject
+    ? testCasesByProject[activeProject.id] || null
+    : null;
+  const coverageSummary = computeCoverage(requirements);
   const pendingSuggestionsCount = questions.reduce((count, q) => {
     const latest = q.responses?.[0];
     return count + (latest?.suggestions?.some((s) => s.status === 'PENDING') ? 1 : 0);
   }, 0);
+  const tabBadges = {
+    requirements: requirements.length,
+    responses: questions.length,
+    coverage: requirements.length > 0 ? `${coverageSummary.readinessScore}%` : null,
+    testCases: currentTestCaseData ? currentTestCaseData.testCases.length : null,
+    brief: activeProject?.brief ? `v${activeProject.brief.version}` : null,
+  };
+
+  const handleFocusAnalyze = () => {
+    rawNotesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    rawNotesRef.current?.focus();
+  };
 
   return (
     <div className="space-y-6">
-      {/* Welcome / Project bar */}
-      <section className="rounded-2xl border border-[#E4DFD5] bg-white px-6 py-5 shadow-[0_1px_3px_rgba(20,33,49,0.03)] sm:px-7">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#087F78]">
-              Workspace
-            </p>
-            <h2 className="mt-1 font-display text-2xl font-bold tracking-tight text-[#142131]">
-              Welcome to BriefReady
+      {/* Unified Workspace & Project Switcher */}
+      <section className="rounded-2xl border border-[#E4DFD5] bg-white px-5 py-4 shadow-[0_8px_24px_-14px_rgba(20,33,49,0.08)] sm:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="font-display text-xl font-bold tracking-tight text-[#142131]">
+              Project workspace
             </h2>
-            <p className="mt-1 max-w-2xl text-sm text-[#55606E]">
-              Analyze client notes, edit requirements, integrate client responses, and export shareable PDF briefs.
+            <p className="mt-0.5 text-sm text-[#55606E]">
+              Turn client notes into verified requirements, readiness checks, draft tests, and shareable briefs.
             </p>
           </div>
 
@@ -424,34 +521,44 @@ export default function Dashboard() {
             type="button"
             onClick={() => setShowCreateModal(true)}
             disabled={Boolean(dbError)}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#142131] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#087F78] disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-[10px] bg-[#142131] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#087F78] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F78] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <Plus className="h-4 w-4" />
-            New Project
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            New project
           </button>
         </div>
 
         {/* Project switcher */}
         {projects.length > 0 && (
-          <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-[#EFEBE3] pt-4">
-            <span className="mr-1 text-xs font-semibold text-[#55606E]">Projects:</span>
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[#EFEBE3] pt-3.5">
+            <span className="mr-1 text-xs font-medium text-[#55606E]">Projects</span>
             {projects.map((proj) => {
               const isSelected = proj.id === selectedProjectId;
+              const readiness = computeReadinessFromCounts(proj.requirementCounts);
               return (
                 <button
                   key={proj.id}
                   type="button"
                   onClick={() => setSelectedProjectId(proj.id)}
-                  className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                  className={`inline-flex min-h-[36px] items-center gap-2 rounded-full border px-3.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F78] focus-visible:ring-offset-2 ${
                     isSelected
-                      ? 'border-[#087F78] bg-[#E6F2F1] text-[#066963]'
-                      : 'border-[#E4DFD5] bg-[#F5F2EB]/60 text-[#142131] hover:bg-[#EBE6DC]/70'
+                      ? 'border-[#087F78] bg-[#E6F2F1] font-semibold text-[#055651]'
+                      : 'border-[#E4DFD5] bg-[#FAF9F6] text-[#142131] hover:border-[#CFC8B9] hover:bg-[#F5F2EB]'
                   }`}
                 >
-                  <span className="truncate max-w-[180px]">{proj.title}</span>
-                  <span className="rounded-full bg-white/80 px-1.5 py-0.5 text-[10px] font-bold text-[#55606E]">
+                  <span className="max-w-[180px] truncate">{proj.title}</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                      isSelected ? 'bg-white text-[#055651]' : 'bg-white text-[#55606E]'
+                    }`}
+                  >
                     {proj._count?.requirements ?? 0}
                   </span>
+                  {readiness && (
+                    <span className="hidden text-[11px] text-[#55606E] sm:inline">
+                      {readiness.label}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -602,32 +709,32 @@ export default function Dashboard() {
                       <div className="flex h-full flex-col justify-between gap-4">
                         <div>
                           <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#087F78]">
-                                Active Project
+                            <div className="min-w-0">
+                              <span className="text-xs font-medium text-[#087F78]">
+                                Active project
                               </span>
                               <h3 className="mt-0.5 font-display text-lg font-bold text-[#142131]">
                                 {activeProject.title}
                               </h3>
                               {activeProject.clientName && (
-                                <p className="text-xs text-[#55606E]">
+                                <p className="mt-0.5 text-xs text-[#55606E]">
                                   Client: {activeProject.clientName}
                                 </p>
                               )}
                             </div>
 
-                            <div className="flex items-center gap-1">
+                            <div className="flex shrink-0 items-center gap-1">
                               <button
                                 type="button"
                                 onClick={() => setEditingMeta(true)}
-                                className="rounded-lg border border-[#E4DFD5] px-2.5 py-1 text-xs font-medium text-[#142131] hover:bg-[#F5F2EB]"
+                                className="inline-flex min-h-[36px] items-center rounded-[10px] border border-[#E4DFD5] px-3 py-1 text-xs font-medium text-[#142131] transition-colors hover:bg-[#F5F2EB] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F78]"
                               >
                                 Edit
                               </button>
                               <button
                                 type="button"
                                 onClick={handleDeleteProject}
-                                className="rounded-lg p-1.5 text-[#55606E] hover:bg-rose-50 hover:text-rose-700"
+                                className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-[10px] text-[#55606E] transition-colors hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F78]"
                                 title="Delete project"
                                 aria-label="Delete project"
                               >
@@ -636,34 +743,34 @@ export default function Dashboard() {
                             </div>
                           </div>
 
-                          <p className="mt-3 text-sm leading-relaxed text-[#4C5866]">
+                          <p className="mt-3 max-w-[65ch] text-sm leading-relaxed text-[#55606E]">
                             {activeProject.description ||
                               'No project description added yet.'}
                           </p>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2 border-t border-[#EFEBE3] pt-3 text-center">
-                          <div className="rounded-xl bg-[#E6F2F1] py-2">
-                            <p className="font-display text-lg font-bold text-[#066963]">
+                        <div className="grid grid-cols-3 gap-2.5 border-t border-[#EFEBE3] pt-3.5 text-center">
+                          <div className="rounded-xl border border-[#CBE4E1] bg-[#E6F2F1]/70 py-2.5">
+                            <p className="font-display text-lg font-bold tabular-nums text-[#055651]">
                               {requirements.filter((r) => r.category === 'CONFIRMED').length}
                             </p>
-                            <p className="text-[10px] font-semibold uppercase text-[#087F78]">
+                            <p className="text-xs font-medium text-[#055651]">
                               Confirmed
                             </p>
                           </div>
-                          <div className="rounded-xl bg-amber-50 py-2">
-                            <p className="font-display text-lg font-bold text-amber-800">
+                          <div className="rounded-xl border border-amber-200 bg-amber-50/75 py-2.5">
+                            <p className="font-display text-lg font-bold tabular-nums text-amber-900">
                               {requirements.filter((r) => r.category === 'UNCLEAR').length}
                             </p>
-                            <p className="text-[10px] font-semibold uppercase text-amber-700">
+                            <p className="text-xs font-medium text-amber-900">
                               Unclear
                             </p>
                           </div>
-                          <div className="rounded-xl bg-rose-50 py-2">
-                            <p className="font-display text-lg font-bold text-rose-700">
+                          <div className="rounded-xl border border-rose-200 bg-rose-50/75 py-2.5">
+                            <p className="font-display text-lg font-bold tabular-nums text-rose-800">
                               {requirements.filter((r) => r.category === 'MISSING').length}
                             </p>
-                            <p className="text-[10px] font-semibold uppercase text-rose-600">
+                            <p className="text-xs font-medium text-rose-800">
                               Missing
                             </p>
                           </div>
@@ -677,13 +784,13 @@ export default function Dashboard() {
                     onSubmit={handleAnalyze}
                     className="flex flex-col rounded-2xl border border-[#E4DFD5] bg-white p-5 lg:col-span-7"
                   >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
                         <h3 className="font-display text-sm font-bold text-[#142131]">
-                          Client Notes &amp; Requirement Analysis
+                          Client notes &amp; requirement analysis
                         </h3>
-                        <p className="text-xs text-[#55606E]">
-                          Paste client emails or call notes to extract Confirmed, Unclear, and Missing requirements plus suggested questions.
+                        <p className="mt-0.5 text-xs text-[#55606E]">
+                          Paste emails or call notes to extract Confirmed, Unclear, and Missing requirements.
                         </p>
                       </div>
 
@@ -751,11 +858,12 @@ export default function Dashboard() {
                     </div>
 
                     <textarea
-                      rows={4}
+                      ref={rawNotesRef}
+                      rows={5}
                       value={rawNotes}
                       onChange={(e) => setRawNotes(e.target.value)}
                       placeholder="e.g., We need a client portal to track deliverables. It should look modern and fast. Clients must upload feedback files. Maybe add Slack notifications later."
-                      className="mt-3 w-full flex-1 rounded-xl border border-[#D7D1C5] bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-[#142131] placeholder:text-[#8A94A0] focus:border-[#087F78] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
+                      className="mt-3 w-full flex-1 rounded-[10px] border border-[#D7D1C5] bg-[#FAF9F6] px-3.5 py-2.5 text-sm leading-relaxed text-[#142131] placeholder:text-[#55606E]/70 focus:border-[#087F78] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
                     />
 
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
@@ -772,49 +880,42 @@ export default function Dashboard() {
                       <button
                         type="submit"
                         disabled={analyzing}
-                        className="inline-flex items-center gap-2 rounded-xl bg-[#087F78] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#066963] disabled:opacity-60"
+                        className="inline-flex min-h-[40px] items-center gap-2 rounded-[10px] border border-[#087F78] bg-[#E6F2F1] px-4 py-2 text-xs font-semibold text-[#055651] transition-colors hover:bg-[#d4ebe9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F78] focus-visible:ring-offset-2 disabled:opacity-60"
                       >
                         {analyzing ? (
                           <Loader2 className="h-4 w-4 animate-spin" />
                         ) : (
                           <Sparkles className="h-4 w-4" />
                         )}
-                        {analyzing ? 'Analyzing…' : 'Analyze Requirements'}
+                        {analyzing ? 'Analyzing…' : 'Analyze requirements'}
                       </button>
                     </div>
                   </form>
                 </div>
 
                 {/* Workspace Section Tabs */}
-                <div className="flex flex-wrap gap-2 border-b border-[#E4DFD5] pb-2">
+                <div className="flex flex-wrap items-center gap-1.5 border-b border-[#E4DFD5] pb-3">
                   {TABS.map((tab) => {
                     const Icon = tab.icon;
                     const isActive = activeTab === tab.id;
-                    const badgeCount =
-                      tab.id === 'requirements'
-                        ? requirements.length
-                        : tab.id === 'responses'
-                        ? questions.length
-                        : activeProject.brief
-                        ? `v${activeProject.brief.version}`
-                        : null;
+                    const badgeCount = tabBadges[tab.id] ?? null;
 
                     return (
                       <button
                         key={tab.id}
                         type="button"
                         onClick={() => setActiveTab(tab.id)}
-                        className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-colors ${
+                        className={`inline-flex min-h-[40px] items-center gap-2 rounded-[10px] px-3.5 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F78] focus-visible:ring-offset-2 ${
                           isActive
                             ? 'bg-[#142131] text-white shadow-sm'
                             : 'bg-white text-[#55606E] ring-1 ring-[#E4DFD5] hover:bg-[#F5F2EB] hover:text-[#142131]'
                         }`}
                       >
-                        <Icon className="h-4 w-4" />
-                        {tab.label}
+                        <Icon className="h-4 w-4" aria-hidden="true" />
+                        <span>{tab.label}</span>
                         {badgeCount !== null && (
                           <span
-                            className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
                               isActive
                                 ? 'bg-white/20 text-white'
                                 : 'bg-[#F5F2EB] text-[#142131]'
@@ -824,7 +925,7 @@ export default function Dashboard() {
                           </span>
                         )}
                         {tab.id === 'responses' && pendingSuggestionsCount > 0 && (
-                          <span className="rounded-full bg-[#087F78] px-2 py-0.5 text-[10px] font-bold text-white">
+                          <span className="rounded-full bg-[#087F78] px-2 py-0.5 text-[10px] font-bold tabular-nums text-white">
                             {pendingSuggestionsCount} pending
                           </span>
                         )}
@@ -857,15 +958,46 @@ export default function Dashboard() {
                     />
                   )}
 
+                  {activeTab === 'coverage' && (
+                    <CoverageSection
+                      requirements={requirements}
+                      loading={loadingProject && activeProject.id !== selectedProjectId}
+                      onRetry={refreshActive}
+                      onGoToRequirements={() => setActiveTab('requirements')}
+                      onFocusAnalyze={handleFocusAnalyze}
+                    />
+                  )}
+
+                  {activeTab === 'testCases' && (
+                    <TestCasesSection
+                      projectTitle={activeProject.title}
+                      confirmedRequirements={confirmedRequirements}
+                      testCaseData={currentTestCaseData}
+                      loading={
+                        generatingTestCases ||
+                        (loadingProject && activeProject.id !== selectedProjectId)
+                      }
+                      error={testCasesError}
+                      onGenerate={handleGenerateTestCases}
+                      onChangeTestCases={handleUpdateTestCases}
+                      onNotify={notify}
+                    />
+                  )}
+
                   {activeTab === 'brief' && (
                     <FinalBriefSection
                       project={activeProject}
                       brief={activeProject.brief}
                       hasRequirements={requirements.length > 0}
+                      loading={loadingProject && activeProject.id !== selectedProjectId}
+                      error={briefError}
                       generating={generatingBrief}
                       exporting={exportingPdf}
                       onGenerateBrief={handleGenerateBrief}
                       onExportPdf={handleExportPdf}
+                      onSaveField={handleSaveBriefField}
+                      onRetry={refreshActive}
+                      onNotify={notify}
                     />
                   )}
                 </div>

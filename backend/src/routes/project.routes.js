@@ -13,13 +13,16 @@ import {
   exportBriefPdf,
   generateBrief,
   getBrief,
+  updateBriefFields,
 } from '../controllers/brief.controller.js';
+import { generateTestCases } from '../controllers/testCase.controller.js';
 import { validateBody } from '../middleware/validate.js';
 import {
   analyzeRequirementsSchema,
   createProjectSchema,
   createQuestionSchema,
   createRequirementSchema,
+  updateBriefFieldsSchema,
   updateProjectSchema,
 } from '../validators/schemas.js';
 
@@ -49,6 +52,10 @@ router.post(
 // Final brief & PDF export
 router.get('/:id/brief', getBrief);
 router.post('/:id/brief/generate', generateBrief);
+router.patch('/:id/brief/fields', validateBody(updateBriefFieldsSchema), updateBriefFields);
 router.get('/:id/brief/export-pdf', exportBriefPdf);
+
+// Draft test cases
+router.post('/:id/test-cases', generateTestCases);
 
 export default router;

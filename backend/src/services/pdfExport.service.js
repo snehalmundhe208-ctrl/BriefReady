@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit';
+import { buildStructuredFields, mergeFieldOverrides } from './briefFields.js';
 
 const COLORS = {
   navy: '#142131',
@@ -222,6 +223,14 @@ export function generateBriefPdfBuffer({ project, brief }) {
     const questions = Array.isArray(brief.clientQuestions)
       ? brief.clientQuestions
       : [];
+    const structured =
+      brief.structuredFields && Array.isArray(brief.structuredFields.fields)
+        ? brief.structuredFields
+        : mergeFieldOverrides(
+            buildStructuredFields([...confirmed, ...unresolved]),
+            brief.fieldOverrides
+          );
+    const structuredFields = Array.isArray(structured?.fields) ? structured.fields : [];
 
     // === SUMMARY STRIP ===
     ensureSpace(58);
@@ -256,6 +265,103 @@ export function generateBriefPdfBuffer({ project, brief }) {
     });
 
     doc.y = sumY + 62;
+
+    // === STRUCTURED PROJECT BRIEF FIELDS ===
+    const populatedFieldsCount = structuredFields.filter(
+      (f) => f.effectiveValue && f.effectiveValue !== 'To be confirmed'
+    ).length;
+    drawSectionHeader(
+      'Structured Brief',
+      'Project Brief Fields',
+      populatedFieldsCount
+    );
+
+    doc
+      .font('Helvetica')
+      .fontSize(8.8)
+      .fillColor(COLORS.muted)
+      .text(
+        'This brief contains only details stated by the client. Fields marked To be confirmed need the client\'s answer.',
+        leftX,
+        doc.y,
+        { width: contentWidth }
+      );
+    doc.moveDown(0.6);
+
+    structuredFields.forEach((field) => {
+      const valueText = field.effectiveValue || 'To be confirmed';
+      const isTbc = valueText === 'To be confirmed' && !field.isEdited;
+      const statusLabel = field.status || (isTbc ? 'To be confirmed' : 'From client request');
+      const quotes = Array.isArray(field.values)
+        ? field.values.map((v) => v.quote).filter(Boolean)
+        : [];
+
+      const labelColW = 140;
+      const valueColX = leftX + labelColW + 14;
+      const valueColW = contentWidth - labelColW - 24;
+
+      doc.font(isTbc ? 'Helvetica-Oblique' : 'Helvetica').fontSize(9.5);
+      const valH = doc.heightOfString(valueText, { width: valueColW, lineGap: 2 });
+
+      let quotesH = 0;
+      quotes.forEach((quote) => {
+        doc.font('Helvetica-Oblique').fontSize(8.2);
+        quotesH +=
+          doc.heightOfString(`"${quote}"`, { width: valueColW - 10, lineGap: 1.5 }) + 4;
+      });
+
+      const rowH = Math.max(42, valH + quotesH + 22);
+      ensureSpace(rowH + 6);
+      const ry = doc.y;
+
+      doc
+        .roundedRect(leftX, ry, contentWidth, rowH, 6)
+        .fillAndStroke(isTbc ? COLORS.amberBg : COLORS.white, COLORS.border);
+
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(9.5)
+        .fillColor(COLORS.navy)
+        .text(field.label, leftX + 12, ry + 10, { width: labelColW - 8 });
+
+      const statusColor = isTbc
+        ? COLORS.amberText
+        : field.isEdited
+        ? COLORS.navy
+        : COLORS.teal;
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(7.5)
+        .fillColor(statusColor)
+        .text(statusLabel, leftX + 12, ry + 24, { width: labelColW - 8 });
+
+      doc
+        .font(isTbc ? 'Helvetica-Oblique' : 'Helvetica')
+        .fontSize(9.5)
+        .fillColor(isTbc ? COLORS.amberText : COLORS.navy)
+        .text(valueText, valueColX, ry + 10, { width: valueColW, lineGap: 2 });
+
+      let qY = ry + 14 + valH;
+      quotes.forEach((quote) => {
+        doc.font('Helvetica-Oblique').fontSize(8.2);
+        const qH = doc.heightOfString(`"${quote}"`, {
+          width: valueColW - 10,
+          lineGap: 1.5,
+        });
+        doc.rect(valueColX, qY + 1, 2, qH).fill(COLORS.teal);
+        doc
+          .fillColor(COLORS.muted)
+          .text(`"${quote}"`, valueColX + 8, qY, {
+            width: valueColW - 10,
+            lineGap: 1.5,
+          });
+        qY += qH + 4;
+      });
+
+      doc.y = ry + rowH + 6;
+    });
+
+    doc.moveDown(0.5);
 
     // === SECTION 1: CONFIRMED REQUIREMENTS ===
     drawSectionHeader('Section 01', 'Confirmed Requirements', confirmed.length);
@@ -332,8 +438,22 @@ export function generateBriefPdfBuffer({ project, brief }) {
       doc.moveDown(0.8);
     } else {
       deliverables.forEach((deliv, idx) => {
-        const title = typeof deliv === 'string' ? deliv : deliv.title;
-        ensureSpace(26);
+        const title =
+          typeof deliv === 'string'
+            ? deliv
+            : deliv.text || deliv.title || '';
+        const quote =
+          typeof deliv === 'object' && deliv
+            ? deliv.quote || deliv.originalQuote || null
+            : null;
+        doc.font('Helvetica-Bold').fontSize(10);
+        const titleH = doc.heightOfString(title, { width: contentWidth - 28, lineGap: 2 });
+        doc.font('Helvetica-Oblique').fontSize(8.3);
+        const quoteH = quote
+          ? doc.heightOfString(`"${quote}"`, { width: contentWidth - 36, lineGap: 1.5 }) + 4
+          : 0;
+        const neededH = Math.max(24, titleH + quoteH + 8);
+        ensureSpace(neededH);
         const dy = doc.y;
 
         doc
@@ -349,9 +469,22 @@ export function generateBriefPdfBuffer({ project, brief }) {
           .font('Helvetica-Bold')
           .fontSize(10)
           .fillColor(COLORS.navy)
-          .text(title, leftX + 22, dy + 4, { width: contentWidth - 28 });
+          .text(title, leftX + 22, dy + 3, { width: contentWidth - 28, lineGap: 2 });
 
-        doc.y = Math.max(doc.y, dy + 22) + 4;
+        if (quote) {
+          const qY = dy + 5 + titleH;
+          doc.rect(leftX + 22, qY + 1, 2, quoteH - 4).fill(COLORS.teal);
+          doc
+            .font('Helvetica-Oblique')
+            .fontSize(8.3)
+            .fillColor(COLORS.muted)
+            .text(`"${quote}"`, leftX + 30, qY, {
+              width: contentWidth - 36,
+              lineGap: 1.5,
+            });
+        }
+
+        doc.y = dy + neededH + 4;
       });
       doc.moveDown(0.4);
     }

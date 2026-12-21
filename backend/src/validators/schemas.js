@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { BRIEF_FIELD_KEYS } from '../services/briefFields.js';
 
 const requirementCategoryEnum = z.enum(['CONFIRMED', 'UNCLEAR', 'MISSING']);
 const projectStatusEnum = z.enum(['DRAFT', 'ACTIVE', 'ARCHIVED']);
+const briefFieldKeyEnum = z.enum(BRIEF_FIELD_KEYS);
 
 export const createProjectSchema = z.object({
   title: z.string().trim().min(2, 'Project title must be at least 2 characters').max(140),
@@ -60,3 +62,17 @@ export const approveSuggestionSchema = z
   })
   .optional()
   .default({});
+
+const briefFieldOverridesMapSchema = z
+  .partialRecord(
+    briefFieldKeyEnum,
+    z.string().max(2000, 'Field value must be 2000 characters or fewer').nullable()
+  )
+  .refine((obj) => Object.keys(obj).length > 0, {
+    message: 'Provide at least one brief field override to update',
+  });
+
+export const updateBriefFieldsSchema = z.union([
+  z.object({ fieldOverrides: briefFieldOverridesMapSchema }).strict(),
+  briefFieldOverridesMapSchema,
+]);
