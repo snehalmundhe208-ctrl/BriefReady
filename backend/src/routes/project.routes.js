@@ -11,6 +11,11 @@ import { createRequirement } from '../controllers/requirement.controller.js';
 import { createQuestion } from '../controllers/response.controller.js';
 import { generateCostEstimate, generateTimeEstimate, getEstimates } from '../controllers/estimator.controller.js';
 import {
+  detectProjectConflicts,
+  getProjectConflicts,
+} from '../controllers/conflict.controller.js';
+import { classifyProjectPriorities } from '../controllers/priority.controller.js';
+import {
   exportBriefPdf,
   generateBrief,
   getBrief,
@@ -20,6 +25,7 @@ import { generateTestCases } from '../controllers/testCase.controller.js';
 import { validateBody } from '../middleware/validate.js';
 import {
   analyzeRequirementsSchema,
+  classifyPrioritiesSchema,
   createProjectSchema,
   createQuestionSchema,
   createRequirementSchema,
@@ -54,6 +60,17 @@ router.post(
 router.get('/:id/estimates', getEstimates);
 router.post('/:id/estimates/cost', generateCostEstimate);
 router.post('/:id/estimates/time', generateTimeEstimate);
+
+// Requirement conflict detector
+router.get('/:projectId/conflicts', getProjectConflicts);
+router.post('/:projectId/conflicts/detect', detectProjectConflicts);
+
+// Requirement priority classifier
+router.post(
+  '/:projectId/priorities/classify',
+  validateBody(classifyPrioritiesSchema),
+  classifyProjectPriorities
+);
 
 // Final brief & PDF export
 router.get('/:id/brief', getBrief);
