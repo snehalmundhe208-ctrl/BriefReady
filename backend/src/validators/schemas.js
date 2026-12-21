@@ -39,6 +39,57 @@ export const analyzeStatelessSchema = z.object({
   projectType: projectTypeEnum.default('General Software'),
 });
 
+export const exportStatelessPdfSchema = z.object({
+  title: z.string().trim().min(2).max(160).default('Draft Project Brief'),
+  projectType: projectTypeEnum.default('General Software'),
+  sections: z
+    .array(
+      z.object({
+        label: z.string().trim().min(1).max(80),
+        value: z.string().max(4000),
+      })
+    )
+    .max(20)
+    .default([]),
+  deliverables: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1).max(300),
+        status: z.enum(['CONFIRMED', 'TBC']).default('TBC'),
+      })
+    )
+    .max(60)
+    .default([]),
+  unclearItems: z
+    .array(
+      z.object({
+        text: z.string().trim().min(1).max(1500),
+        originalQuote: z.string().max(1500).nullable().optional(),
+      })
+    )
+    .max(60)
+    .default([]),
+  missingItems: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1).max(200),
+        reason: z.string().max(1500).optional(),
+      })
+    )
+    .max(40)
+    .default([]),
+  questions: z
+    .array(
+      z.object({
+        question: z.string().trim().min(1).max(1000),
+        priority: z.enum(['HIGH', 'MEDIUM', 'LOW']).optional(),
+        originalQuote: z.string().max(1500).nullable().optional(),
+      })
+    )
+    .max(60)
+    .default([]),
+});
+
 export const analyzeRequirementsSchema = z.object({
   rawNotes: z.string().trim().min(10, 'Please enter at least 10 characters of client notes').max(15000).optional(),
   replaceExisting: z.boolean().optional(),

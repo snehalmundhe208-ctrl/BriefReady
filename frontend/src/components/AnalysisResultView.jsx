@@ -5,13 +5,32 @@ import {
   Check,
   CheckCircle2,
   ClipboardList,
+  Copy,
+  Download,
+  FileCode2,
   FileText,
   HelpCircle,
   Layers,
+  Loader2,
   LocateFixed,
   MessageSquareText,
+  Plus,
   Quote,
+  RefreshCw,
+  Trash2,
 } from 'lucide-react';
+import { exportDraftBriefPdf } from '../services/analyzeService.js';
+import { copyTextToClipboard } from '../utils/clipboard.js';
+import {
+  BRIEF_SECTIONS,
+  QUESTION_PRIORITY_GROUPS,
+  TBC_TEXT,
+  buildClientMessage,
+  buildInitialBriefSections,
+  formatBriefMarkdown,
+  formatBriefPlainText,
+  formatChecklistMarkdown,
+} from '../utils/briefHelpers.js';
 
 const RIGHT_TABS = [
   { id: 'review', label: 'Review', icon: ClipboardList },
@@ -84,14 +103,10 @@ function findQuoteRange(source, quote, takenRanges = []) {
   if (tokens.length === 0) return null;
 
   const regex = new RegExp(tokens.join('\\s+'), 'gi');
-  let firstMatch = null;
   let match;
   while ((match = regex.exec(source)) !== null) {
     const start = match.index;
     const end = start + match[0].length;
-    if (!firstMatch) {
-      firstMatch = { start, end };
-    }
     if (!overlaps(start, end)) {
       return { start, end };
     }
@@ -123,7 +138,6 @@ function buildTextSegments(originalText, requirements) {
       });
       verifiedIds.add(req.id);
     } else if (findQuoteRange(originalText, req.originalQuote, [])) {
-      // Exact quote exists in message even if overlapped by another highlight span
       verifiedIds.add(req.id);
     }
   }
@@ -182,32 +196,109 @@ function fallbackMissingMeta(req) {
 
 export function AnalysisResultView({ result, analyzedText }) {
   const [activeTab, setActiveTab] = useState('review');
-  const [statusFilter, setStatusFilter] = useState(null); // null | 'CONFIRMED' | 'UNCLEAR' | 'MISSING'
+  const [statusFilter, setStatusFilter] = useState(null);
   const [items, setItems] = useState(() =>
     (result?.requirements || []).map((req) => ({
       ...req,
       briefText: req.text,
     }))
   );
-  const [checkedDeliverables, setCheckedDeliverables] = useState({});
+
+  // Checklist state (deliverables with editable text, add/remove, confirmed vs to be confirmed)
+  const [checklist, setChecklist] = useState(() =>
+    (result?.deliverables || []).map((d, idx) => ({
+      id: `deliv-${idx + 1}`,
+      title: typeof d === 'string' ? d : d.title,
+      checked: false,
+      status: 'CONFIRMED',
+    }))
+  );
+  const [newDeliverableText, setNewDeliverableText] = useState('');
+  const [newDeliverableStatus, setNewDeliverableStatus] = useState('TBC');
+
+  // Questions state (editable + include checkbox + quote)
+  const [questionItems, setQuestionItems] = useState(() => {
+    const reqById = new Map((result?.requirements || []).map((r) => [r.id, r]));
+    return (result?.questions || []).map((q, idx) => ({
+      id: q.id || `q-${idx + 1}`,
+      question: q.question,
+      priority: q.priority || 'MEDIUM',
+      category: q.category || 'UNCLEAR',
+      originalQuote:
+        q.originalQuote ||
+        (q.relatedRequirementId
+          ? reqById.get(q.relatedRequirementId)?.originalQuote || null
+          : null),
+      relatedRequirementText: q.relatedRequirementText || null,
+      included: true,
+    }));
+  });
+
+  // Editable "Message to client"
+  const [clientMessage, setClientMessage] = useState(() =>
+    buildClientMessage(
+      (result?.questions || []).map((q) => ({ ...q, included: true })),
+      result?.projectType || 'project'
+    )
+  );
+  const [messageCustomized, setMessageCustomized] = useState(false);
+
+  // Brief 12 editable sections
+  const [briefSections, setBriefSections] = useState(() =>
+    buildInitialBriefSections({
+      projectType: result?.projectType || 'General Software',
+      confirmedItems: (result?.requirements || [])
+        .filter((r) => r.category === 'CONFIRMED')
+        .map((r) => ({ ...r, briefText: r.text })),
+      deliverables: (result?.deliverables || []).map((d) => ({
+        title: typeof d === 'string' ? d : d.title,
+        status: 'CONFIRMED',
+      })),
+    })
+  );
+  const [editedBriefKeys, setEditedBriefKeys] = useState(() => new Set());
+
+  // Export & feedback states
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState('');
+  const [toast, setToast] = useState(null);
+
+  // Scroll/flash refs
   const [flashedCardId, setFlashedCardId] = useState(null);
   const [flashedQuoteId, setFlashedQuoteId] = useState(null);
-
   const cardRefs = useRef({});
   const highlightRefs = useRef({});
   const cardTimerRef = useRef(null);
   const quoteTimerRef = useRef(null);
+  const toastTimerRef = useRef(null);
+  const nextDelivIdRef = useRef((result?.deliverables || []).length + 1);
 
   useEffect(() => {
     return () => {
       if (cardTimerRef.current) clearTimeout(cardTimerRef.current);
       if (quoteTimerRef.current) clearTimeout(quoteTimerRef.current);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
 
   const originalText = analyzedText || '';
-  const deliverables = result?.deliverables || [];
-  const questions = result?.questions || [];
+  const briefTitle =
+    result?.draftBrief?.title || `${result?.projectType || 'Project'} Project Brief (Draft)`;
+
+  const showToast = (message = 'Copied', isError = false) => {
+    setToast({ message, isError });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 2200);
+  };
+
+  const handleCopy = async (content, label = 'Copied') => {
+    const ok = await copyTextToClipboard(content);
+    if (ok) {
+      showToast(label, false);
+    } else {
+      showToast('Could not copy automatically', true);
+    }
+  };
 
   const { segments, verifiedIds } = useMemo(
     () => buildTextSegments(originalText, items),
@@ -228,6 +319,35 @@ export function AnalysisResultView({ result, analyzedText }) {
     UNCLEAR: grouped.UNCLEAR.length,
     MISSING: grouped.MISSING.length,
   };
+
+  // Keep unedited Brief sections synced when Review or Checklist changes
+  useEffect(() => {
+    const derived = buildInitialBriefSections({
+      projectType: result?.projectType || 'General Software',
+      confirmedItems: grouped.CONFIRMED,
+      deliverables: checklist,
+    });
+    setBriefSections((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const section of BRIEF_SECTIONS) {
+        if (!editedBriefKeys.has(section.key) && prev[section.key] !== derived[section.key]) {
+          next[section.key] = derived[section.key];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [grouped.CONFIRMED, checklist, editedBriefKeys, result?.projectType]);
+
+  // Keep "Message to client" synced with included/edited questions unless customized
+  useEffect(() => {
+    if (!messageCustomized) {
+      setClientMessage(
+        buildClientMessage(questionItems, result?.projectType || 'project')
+      );
+    }
+  }, [questionItems, messageCustomized, result?.projectType]);
 
   const triggerCardFlash = (reqId) => {
     setFlashedCardId(null);
@@ -322,24 +442,106 @@ export function AnalysisResultView({ result, analyzedText }) {
     );
   };
 
-  const handleFilterClick = (category) => {
-    setStatusFilter((prev) => (prev === category ? null : category));
+  const handleBriefSectionEdit = (key, value) => {
+    setEditedBriefKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+    setBriefSections((prev) => ({ ...prev, [key]: value }));
   };
 
-  const toggleDeliverable = (key) => {
-    setCheckedDeliverables((prev) => ({
+  const handleResetBriefSections = () => {
+    setEditedBriefKeys(new Set());
+    setBriefSections(
+      buildInitialBriefSections({
+        projectType: result?.projectType || 'General Software',
+        confirmedItems: grouped.CONFIRMED,
+        deliverables: checklist,
+      })
+    );
+  };
+
+  const handleExportPdf = async () => {
+    setPdfError('');
+    setExportingPdf(true);
+    try {
+      await exportDraftBriefPdf(
+        {
+          title: briefTitle,
+          projectType: result?.projectType || 'General Software',
+          sections: BRIEF_SECTIONS.map((s) => ({
+            label: s.label,
+            value: (briefSections[s.key] || '').trim() || TBC_TEXT,
+          })),
+          deliverables: checklist
+            .filter((d) => d.title.trim())
+            .map((d) => ({
+              title: d.title.trim(),
+              status: d.status,
+            })),
+          unclearItems: grouped.UNCLEAR.map((u) => ({
+            text: u.text,
+            originalQuote: u.originalQuote || null,
+          })),
+          missingItems: grouped.MISSING.map((m) => {
+            const meta = fallbackMissingMeta(m);
+            return { title: meta.title, reason: meta.reason };
+          }),
+          questions: questionItems
+            .filter((q) => q.included && q.question.trim())
+            .map((q) => ({
+              question: q.question.trim(),
+              priority: q.priority,
+              originalQuote: q.originalQuote || null,
+            })),
+        },
+        briefTitle
+      );
+    } catch (err) {
+      setPdfError(err.message || 'Could not export PDF right now.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  // Checklist handlers
+  const handleAddDeliverable = (event) => {
+    event.preventDefault();
+    const trimmed = newDeliverableText.trim();
+    if (!trimmed) return;
+    const id = `deliv-${nextDelivIdRef.current++}`;
+    setChecklist((prev) => [
       ...prev,
-      [key]: !prev[key],
-    }));
+      { id, title: trimmed, checked: false, status: newDeliverableStatus },
+    ]);
+    setNewDeliverableText('');
+  };
+
+  const handleUpdateDeliverable = (id, patch) => {
+    setChecklist((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
+    );
+  };
+
+  const handleRemoveDeliverable = (id) => {
+    setChecklist((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  // Question handlers
+  const handleUpdateQuestion = (id, patch) => {
+    setQuestionItems((prev) =>
+      prev.map((q) => (q.id === id ? { ...q, ...patch } : q))
+    );
   };
 
   const visibleCategories = statusFilter
     ? [statusFilter]
     : ['CONFIRMED', 'UNCLEAR', 'MISSING'];
 
-  const checkedCount = deliverables.filter(
-    (d, idx) => checkedDeliverables[`${d.title}-${idx}`]
-  ).length;
+  const checkedCount = checklist.filter((d) => d.checked).length;
+  const includedQuestionsCount = questionItems.filter((q) => q.included).length;
 
   return (
     <div className="space-y-4">
@@ -435,9 +637,9 @@ export function AnalysisResultView({ result, analyzedText }) {
                 tab.id === 'review'
                   ? items.length
                   : tab.id === 'checklist'
-                  ? deliverables.length
+                  ? checklist.length
                   : tab.id === 'questions'
-                  ? questions.length
+                  ? questionItems.length
                   : null;
 
               return (
@@ -476,7 +678,7 @@ export function AnalysisResultView({ result, analyzedText }) {
             <div className="space-y-4">
               {/* Filterable summary chips */}
               <div className="flex flex-wrap items-center gap-2">
-                {(['CONFIRMED', 'UNCLEAR', 'MISSING']).map((category) => {
+                {['CONFIRMED', 'UNCLEAR', 'MISSING'].map((category) => {
                   const style = STATUS_STYLES[category];
                   const Icon = style.icon;
                   const isActive = statusFilter === category;
@@ -484,7 +686,9 @@ export function AnalysisResultView({ result, analyzedText }) {
                     <button
                       key={category}
                       type="button"
-                      onClick={() => handleFilterClick(category)}
+                      onClick={() =>
+                        setStatusFilter((prev) => (prev === category ? null : category))
+                      }
                       aria-pressed={isActive}
                       className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
                         isActive ? style.chipActive : style.chipIdle
@@ -543,7 +747,8 @@ export function AnalysisResultView({ result, analyzedText }) {
                         {groupItems.map((req) => {
                           const isFlashed = flashedCardId === req.id;
                           const isVerified = verifiedIds.has(req.id);
-                          const canLocate = Boolean(highlightRefs.current[req.id]) || isVerified;
+                          const canLocate =
+                            Boolean(highlightRefs.current[req.id]) || isVerified;
 
                           if (category === 'MISSING') {
                             const meta = fallbackMissingMeta(req);
@@ -591,7 +796,6 @@ export function AnalysisResultView({ result, analyzedText }) {
                                 style.cardBorder
                               } ${isFlashed ? style.flashClass : ''}`}
                             >
-                              {/* Status label + action buttons */}
                               <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                                 <span
                                   className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${style.badge}`}
@@ -629,14 +833,12 @@ export function AnalysisResultView({ result, analyzedText }) {
                                 </div>
                               </div>
 
-                              {/* Statement for Unclear cards (Confirmed uses editable field below) */}
                               {category === 'UNCLEAR' && (
                                 <p className="text-sm font-medium leading-relaxed text-[#142131]">
                                   {req.text}
                                 </p>
                               )}
 
-                              {/* Editable "goes into the brief as" field for Confirmed cards */}
                               {category === 'CONFIRMED' && (
                                 <div>
                                   <label
@@ -657,7 +859,6 @@ export function AnalysisResultView({ result, analyzedText }) {
                                 </div>
                               )}
 
-                              {/* Verbatim quote + verified badge */}
                               {req.originalQuote && (
                                 <div className="mt-2.5 rounded-lg border border-[#ECE7DD] bg-white px-3 py-2">
                                   <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
@@ -688,217 +889,528 @@ export function AnalysisResultView({ result, analyzedText }) {
             </div>
           )}
 
-          {/* BRIEF TAB (live-synced with Review edits & status changes) */}
+          {/* BRIEF TAB */}
           {activeTab === 'brief' && (
-            <article className="overflow-hidden rounded-2xl border border-[#E4DFD5] bg-white shadow-[0_6px_24px_-14px_rgba(20,33,49,0.12)]">
-              <div className="border-b-4 border-[#087F78] bg-[#142131] px-5 py-5 text-white sm:px-6">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7FD3CD]">
-                      Draft Project Brief
-                    </p>
-                    <h3 className="mt-1 font-display text-xl font-bold tracking-tight">
-                      {result.draftBrief?.title || `${result.projectType} Project Brief (Draft)`}
-                    </h3>
-                  </div>
-                  <span className="rounded-full border border-white/20 bg-white/10 px-3 py-1 text-[11px] font-medium text-slate-200">
-                    Not saved to database
+            <div className="space-y-4">
+              {/* Action bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[#E4DFD5] bg-white px-4 py-3.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopy(
+                        formatBriefPlainText({
+                          title: briefTitle,
+                          sectionValues: briefSections,
+                          unclearItems: grouped.UNCLEAR,
+                          missingItems: grouped.MISSING.map(fallbackMissingMeta),
+                        }),
+                        'Copied'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#D7D1C5] bg-white px-3.5 py-2 text-xs font-semibold text-[#142131] transition-colors hover:bg-[#F5F2EB]"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy brief
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopy(
+                        formatBriefMarkdown({
+                          title: briefTitle,
+                          sectionValues: briefSections,
+                          unclearItems: grouped.UNCLEAR,
+                          missingItems: grouped.MISSING.map(fallbackMissingMeta),
+                        }),
+                        'Copied'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#D7D1C5] bg-white px-3.5 py-2 text-xs font-semibold text-[#142131] transition-colors hover:bg-[#F5F2EB]"
+                  >
+                    <FileCode2 className="h-3.5 w-3.5" />
+                    Copy as Markdown
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleExportPdf}
+                    disabled={exportingPdf}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#087F78] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#066963] disabled:opacity-60"
+                  >
+                    {exportingPdf ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    {exportingPdf ? 'Exporting…' : 'Export PDF'}
+                  </button>
+                </div>
+
+                {editedBriefKeys.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleResetBriefSections}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[#55606E] hover:text-[#142131]"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Reset from Review
+                  </button>
+                )}
+              </div>
+
+              {pdfError && (
+                <p
+                  role="alert"
+                  className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700"
+                >
+                  {pdfError}
+                </p>
+              )}
+
+              {/* 12 editable Brief sections */}
+              <div className="space-y-3 rounded-2xl border border-[#E4DFD5] bg-white p-5">
+                <div className="border-b border-[#EFEBE3] pb-3">
+                  <h3 className="font-display text-base font-bold text-[#142131]">
+                    {briefTitle}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-[#55606E]">
+                    Filled from Confirmed items. Every field is editable; unresolved fields say &ldquo;{TBC_TEXT}&rdquo;.
+                  </p>
+                </div>
+
+                <div className="grid gap-3.5 sm:grid-cols-2">
+                  {BRIEF_SECTIONS.map((section) => {
+                    const value = briefSections[section.key] ?? TBC_TEXT;
+                    const isTbc = value.trim().toLowerCase() === TBC_TEXT.toLowerCase();
+                    const isWide =
+                      section.key === 'overview' ||
+                      section.key === 'deliverables' ||
+                      section.key === 'pagesScope' ||
+                      section.key === 'features';
+
+                    return (
+                      <div key={section.key} className={isWide ? 'sm:col-span-2' : ''}>
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <label
+                            htmlFor={`brief-section-${section.key}`}
+                            className="text-xs font-bold uppercase tracking-wide text-[#142131]"
+                          >
+                            {section.label}
+                          </label>
+                          {isTbc ? (
+                            <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                              {TBC_TEXT}
+                            </span>
+                          ) : (
+                            <span className="rounded-full border border-green-200 bg-green-50 px-2 py-0.5 text-[10px] font-semibold text-green-800">
+                              Confirmed
+                            </span>
+                          )}
+                        </div>
+                        <textarea
+                          id={`brief-section-${section.key}`}
+                          rows={isWide ? 3 : 2}
+                          value={value}
+                          onChange={(e) =>
+                            handleBriefSectionEdit(section.key, e.target.value)
+                          }
+                          className={`w-full resize-y rounded-xl border px-3 py-2 text-sm leading-relaxed text-[#142131] focus:outline-none focus:ring-2 ${
+                            isTbc
+                              ? 'border-amber-200 bg-amber-50/40 italic text-amber-900 focus:border-amber-500 focus:ring-amber-500/20'
+                              : 'border-[#D7D1C5] bg-[#FAF9F6] focus:border-green-600 focus:bg-white focus:ring-green-600/20'
+                          }`}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Separate Unclear section */}
+              <section className="rounded-2xl border border-amber-200 bg-amber-50/60 p-5">
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <h4 className="flex items-center gap-1.5 font-display text-sm font-bold text-amber-900">
+                    <HelpCircle className="h-4 w-4 text-amber-600" />
+                    Unclear (Needs Clarification)
+                  </h4>
+                  <span className="rounded-full border border-amber-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                    {counts.UNCLEAR}
                   </span>
                 </div>
-              </div>
+                {grouped.UNCLEAR.length === 0 ? (
+                  <p className="text-xs italic text-amber-800/80">
+                    No unclear items remaining.
+                  </p>
+                ) : (
+                  <ul className="space-y-2">
+                    {grouped.UNCLEAR.map((item) => (
+                      <li
+                        key={item.id}
+                        className="rounded-lg border border-amber-200 bg-white px-3.5 py-2.5 text-sm text-[#142131]"
+                      >
+                        <p>{item.text}</p>
+                        {item.originalQuote && (
+                          <p className="mt-1 text-xs italic text-[#55606E]">
+                            &ldquo;{item.originalQuote}&rdquo;
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
 
-              <div className="space-y-5 p-5 sm:p-6">
-                <p className="text-sm leading-relaxed text-[#384352]">
-                  {counts.CONFIRMED} confirmed requirement{counts.CONFIRMED === 1 ? '' : 's'};{' '}
-                  {counts.UNCLEAR} unclear item{counts.UNCLEAR === 1 ? '' : 's'} need clarification;{' '}
-                  {counts.MISSING} missing detail{counts.MISSING === 1 ? '' : 's'} identified.
-                </p>
-
-                <div>
-                  <h4 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.1em] text-green-800">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Confirmed Scope ({counts.CONFIRMED})
+              {/* Separate Missing section */}
+              <section className="rounded-2xl border border-red-200 bg-red-50/60 p-5">
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <h4 className="flex items-center gap-1.5 font-display text-sm font-bold text-red-800">
+                    <AlertCircle className="h-4 w-4 text-red-600" />
+                    Missing Details
                   </h4>
-                  {grouped.CONFIRMED.length === 0 ? (
-                    <p className="text-xs italic text-[#7B8490]">
-                      No confirmed requirements yet. Mark an item Confirmed in the Review tab to add it here.
-                    </p>
-                  ) : (
-                    <ul className="list-disc space-y-1.5 pl-5 text-sm text-[#142131]">
-                      {grouped.CONFIRMED.map((item) => (
-                        <li key={item.id}>{item.briefText || item.text}</li>
-                      ))}
-                    </ul>
-                  )}
+                  <span className="rounded-full border border-red-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-red-700">
+                    {counts.MISSING}
+                  </span>
                 </div>
-
-                {deliverables.length > 0 && (
-                  <div>
-                    <h4 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.1em] text-[#142131]">
-                      <Layers className="h-3.5 w-3.5 text-[#087F78]" />
-                      Deliverables ({deliverables.length})
-                    </h4>
-                    <ul className="list-disc space-y-1 pl-5 text-sm text-[#142131]">
-                      {deliverables.map((item, idx) => (
-                        <li key={`${item.title}-${idx}`}>{item.title}</li>
-                      ))}
-                    </ul>
-                  </div>
+                {grouped.MISSING.length === 0 ? (
+                  <p className="text-xs italic text-red-700/80">
+                    No missing details identified.
+                  </p>
+                ) : (
+                  <ul className="space-y-2">
+                    {grouped.MISSING.map((item) => {
+                      const meta = fallbackMissingMeta(item);
+                      return (
+                        <li
+                          key={item.id}
+                          className="rounded-lg border border-red-200 bg-white px-3.5 py-2.5 text-sm text-[#142131]"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold">{meta.title}</span>
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                PRIORITY_BADGES[meta.priority] || PRIORITY_BADGES.HIGH
+                              }`}
+                            >
+                              {meta.priority}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-xs text-[#4C5866]">{meta.reason}</p>
+                        </li>
+                      );
+                    })}
+                  </ul>
                 )}
-
-                {grouped.UNCLEAR.length > 0 && (
-                  <div>
-                    <h4 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.1em] text-amber-800">
-                      <HelpCircle className="h-3.5 w-3.5" />
-                      Unclear — Needs Clarification ({counts.UNCLEAR})
-                    </h4>
-                    <ul className="list-disc space-y-1 pl-5 text-sm text-[#384352]">
-                      {grouped.UNCLEAR.map((item) => (
-                        <li key={item.id}>{item.text}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {grouped.MISSING.length > 0 && (
-                  <div>
-                    <h4 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.1em] text-red-700">
-                      <AlertCircle className="h-3.5 w-3.5" />
-                      Missing Details ({counts.MISSING})
-                    </h4>
-                    <ul className="list-disc space-y-1 pl-5 text-sm text-[#384352]">
-                      {grouped.MISSING.map((item) => {
-                        const meta = fallbackMissingMeta(item);
-                        return (
-                          <li key={item.id}>
-                            <span className="font-semibold text-[#142131]">{meta.title}:</span>{' '}
-                            {meta.reason}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                )}
-              </div>
-            </article>
+              </section>
+            </div>
           )}
 
           {/* CHECKLIST TAB */}
           {activeTab === 'checklist' && (
-            <section className="rounded-2xl border border-[#E4DFD5] bg-white p-5">
-              <div className="mb-4 flex items-center justify-between border-b border-[#EFEBE3] pb-3">
+            <section className="space-y-4 rounded-2xl border border-[#E4DFD5] bg-white p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFEBE3] pb-3">
                 <div>
                   <h3 className="font-display text-sm font-bold text-[#142131]">
                     Deliverables Checklist
                   </h3>
                   <p className="text-xs text-[#55606E]">
-                    Track key deliverables derived from confirmed requirements.
+                    Check off, edit, add, remove, or mark each item Confirmed vs To be confirmed.
                   </p>
                 </div>
-                <span className="rounded-full border border-green-200 bg-green-50 px-2.5 py-0.5 text-xs font-semibold text-green-800">
-                  {checkedCount} / {deliverables.length} checked
-                </span>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full border border-green-200 bg-green-50 px-2.5 py-1 text-xs font-semibold text-green-800">
+                    {checkedCount} / {checklist.length} done
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopy(formatChecklistMarkdown(checklist), 'Copied')
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#D7D1C5] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#142131] transition-colors hover:bg-[#F5F2EB]"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy checklist
+                  </button>
+                </div>
               </div>
 
-              {deliverables.length === 0 ? (
+              {checklist.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-[#E4DFD5] bg-[#FAF9F6] px-4 py-6 text-center text-xs text-[#7B8490]">
-                  No deliverables derived yet — confirm requirements in the Review tab first.
+                  No deliverables yet — add one below.
                 </p>
               ) : (
                 <ul className="space-y-2.5">
-                  {deliverables.map((item, idx) => {
-                    const key = `${item.title}-${idx}`;
-                    const isChecked = Boolean(checkedDeliverables[key]);
+                  {checklist.map((item) => {
+                    const isConfirmed = item.status === 'CONFIRMED';
                     return (
-                      <li key={key}>
-                        <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-[#E4DFD5] bg-[#FAF9F6] px-3.5 py-3 transition-colors hover:bg-[#F5F2EB]">
+                      <li
+                        key={item.id}
+                        className={`flex flex-col gap-2.5 rounded-xl border border-[#E4DFD5] border-l-4 bg-[#FAF9F6] p-3 sm:flex-row sm:items-center ${
+                          isConfirmed ? 'border-l-green-600' : 'border-l-amber-500'
+                        }`}
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
                           <input
                             type="checkbox"
-                            checked={isChecked}
-                            onChange={() => toggleDeliverable(key)}
-                            className="mt-0.5 h-4 w-4 rounded border-[#CFC8BA] text-green-600 focus:ring-green-600"
+                            checked={item.checked}
+                            onChange={() =>
+                              handleUpdateDeliverable(item.id, {
+                                checked: !item.checked,
+                              })
+                            }
+                            aria-label={`Mark "${item.title}" complete`}
+                            className="h-4 w-4 shrink-0 rounded border-[#CFC8BA] text-green-600 focus:ring-green-600"
                           />
-                          <span
-                            className={`text-sm font-medium ${
-                              isChecked
+                          <input
+                            type="text"
+                            value={item.title}
+                            onChange={(e) =>
+                              handleUpdateDeliverable(item.id, {
+                                title: e.target.value,
+                              })
+                            }
+                            aria-label="Deliverable text"
+                            className={`w-full rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-medium focus:border-[#D7D1C5] focus:bg-white focus:outline-none ${
+                              item.checked
                                 ? 'text-[#7B8490] line-through'
                                 : 'text-[#142131]'
                             }`}
+                          />
+                        </div>
+
+                        <div className="flex shrink-0 items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleUpdateDeliverable(item.id, {
+                                status: isConfirmed ? 'TBC' : 'CONFIRMED',
+                              })
+                            }
+                            className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                              isConfirmed
+                                ? 'border-green-200 bg-green-50 text-green-800 hover:bg-green-100'
+                                : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                            }`}
                           >
-                            {item.title}
-                          </span>
-                        </label>
+                            {isConfirmed ? 'Confirmed' : 'To be confirmed'}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveDeliverable(item.id)}
+                            aria-label={`Remove "${item.title}"`}
+                            title="Remove item"
+                            className="rounded-lg p-1.5 text-[#55606E] transition-colors hover:bg-red-50 hover:text-red-700"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </li>
                     );
                   })}
                 </ul>
               )}
+
+              {/* Add deliverable form */}
+              <form
+                onSubmit={handleAddDeliverable}
+                className="flex flex-col gap-2 border-t border-[#EFEBE3] pt-3 sm:flex-row"
+              >
+                <input
+                  type="text"
+                  value={newDeliverableText}
+                  onChange={(e) => setNewDeliverableText(e.target.value)}
+                  placeholder="Add a deliverable item..."
+                  className="flex-1 rounded-xl border border-[#D7D1C5] bg-white px-3.5 py-2 text-sm text-[#142131] placeholder:text-[#8A94A0] focus:border-[#087F78] focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
+                />
+                <select
+                  value={newDeliverableStatus}
+                  onChange={(e) => setNewDeliverableStatus(e.target.value)}
+                  aria-label="New deliverable status"
+                  className="rounded-xl border border-[#D7D1C5] bg-white px-3 py-2 text-xs font-semibold text-[#142131] focus:border-[#087F78] focus:outline-none"
+                >
+                  <option value="CONFIRMED">Confirmed</option>
+                  <option value="TBC">To be confirmed</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={!newDeliverableText.trim()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#142131] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#087F78] disabled:opacity-50"
+                >
+                  <Plus className="h-4 w-4" />
+                  Add
+                </button>
+              </form>
             </section>
           )}
 
           {/* QUESTIONS TAB */}
           {activeTab === 'questions' && (
-            <section className="rounded-2xl border border-[#E4DFD5] bg-white p-5">
-              <div className="mb-4 flex items-center justify-between border-b border-[#EFEBE3] pb-3">
-                <div>
-                  <h3 className="font-display text-sm font-bold text-[#142131]">
-                    Prioritised Client Questions
-                  </h3>
-                  <p className="text-xs text-[#55606E]">
-                    Ask high-priority questions first to unblock scope and estimate.
-                  </p>
-                </div>
-                <span className="rounded-full border border-[#E4DFD5] bg-[#F5F2EB] px-2.5 py-0.5 text-xs font-semibold text-[#142131]">
-                  {questions.length}
-                </span>
-              </div>
-
-              {questions.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-[#E4DFD5] bg-[#FAF9F6] px-4 py-6 text-center text-xs font-medium text-green-800">
+            <div className="space-y-4">
+              {questionItems.length === 0 ? (
+                <section className="rounded-2xl border border-dashed border-[#E4DFD5] bg-white px-6 py-10 text-center text-xs font-medium text-green-800">
                   No open questions — all key details are covered.
-                </p>
+                </section>
               ) : (
-                <ul className="space-y-3">
-                  {questions.map((q, idx) => (
-                    <li
-                      key={q.id}
-                      className="rounded-xl border border-[#E4DFD5] bg-[#FAF9F6] p-4"
+                QUESTION_PRIORITY_GROUPS.map((group) => {
+                  const groupQuestions = questionItems.filter(
+                    (q) => q.priority === group.key
+                  );
+                  if (groupQuestions.length === 0) return null;
+
+                  return (
+                    <section
+                      key={group.key}
+                      className="rounded-2xl border border-[#E4DFD5] bg-white p-5"
                     >
-                      <div className="mb-1.5 flex flex-wrap items-center gap-2">
+                      <div className="mb-3 flex items-center justify-between gap-2 border-b border-[#EFEBE3] pb-2.5">
+                        <h3 className="font-display text-sm font-bold text-[#142131]">
+                          {group.label}
+                        </h3>
                         <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
-                            PRIORITY_BADGES[q.priority] || PRIORITY_BADGES.MEDIUM
-                          }`}
+                          className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${group.badge}`}
                         >
-                          {q.priority}
-                        </span>
-                        {q.category && STATUS_STYLES[q.category] && (
-                          <span
-                            className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${STATUS_STYLES[q.category].badge}`}
-                          >
-                            {STATUS_STYLES[q.category].label}
-                          </span>
-                        )}
-                        <span className="text-[11px] font-medium text-[#7B8490]">
-                          Q{idx + 1}
+                          {groupQuestions.length}
                         </span>
                       </div>
-                      <p className="text-sm font-medium leading-snug text-[#142131]">
-                        {q.question}
-                      </p>
-                      {q.relatedRequirementText && (
-                        <p className="mt-1.5 text-xs text-[#55606E]">
-                          Related: {q.relatedRequirementText}
-                        </p>
-                      )}
-                    </li>
-                  ))}
-                </ul>
+
+                      <ul className="space-y-3">
+                        {groupQuestions.map((q) => (
+                          <li
+                            key={q.id}
+                            className="rounded-xl border border-[#E4DFD5] bg-[#FAF9F6] p-3.5"
+                          >
+                            <div className="flex items-start gap-2.5">
+                              <input
+                                type="checkbox"
+                                checked={q.included}
+                                onChange={() =>
+                                  handleUpdateQuestion(q.id, {
+                                    included: !q.included,
+                                  })
+                                }
+                                aria-label="Include question in message to client"
+                                className="mt-2 h-4 w-4 shrink-0 rounded border-[#CFC8BA] text-[#087F78] focus:ring-[#087F78]"
+                              />
+                              <div className="min-w-0 flex-1 space-y-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span
+                                    className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${group.badge}`}
+                                  >
+                                    {group.label}
+                                  </span>
+                                  <span className="text-[11px] text-[#7B8490]">
+                                    {q.included ? 'Included in message' : 'Excluded'}
+                                  </span>
+                                </div>
+
+                                <textarea
+                                  rows={2}
+                                  value={q.question}
+                                  onChange={(e) =>
+                                    handleUpdateQuestion(q.id, {
+                                      question: e.target.value,
+                                    })
+                                  }
+                                  aria-label="Editable client question"
+                                  className="w-full resize-y rounded-lg border border-[#D7D1C5] bg-white px-3 py-2 text-sm text-[#142131] focus:border-[#087F78] focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
+                                />
+
+                                {q.originalQuote && (
+                                  <div className="flex items-start gap-1.5 rounded-lg border border-[#ECE7DD] bg-white px-2.5 py-1.5 text-xs text-[#55606E]">
+                                    <Quote className="mt-0.5 h-3 w-3 shrink-0 text-[#7B8490]" />
+                                    <span className="italic">
+                                      &ldquo;{q.originalQuote}&rdquo;
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  );
+                })
               )}
-            </section>
+
+              {/* Message to client */}
+              <section className="rounded-2xl border border-[#CBE4E1] bg-white p-5 shadow-[0_2px_10px_rgba(20,33,49,0.04)]">
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-sm font-bold text-[#142131]">
+                      Message to client
+                    </h3>
+                    <p className="text-xs text-[#55606E]">
+                      WhatsApp / email ready ({includedQuestionsCount} question
+                      {includedQuestionsCount === 1 ? '' : 's'} included)
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {messageCustomized && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMessageCustomized(false);
+                          setClientMessage(
+                            buildClientMessage(
+                              questionItems,
+                              result?.projectType || 'project'
+                            )
+                          );
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#55606E] hover:bg-[#F5F2EB] hover:text-[#142131]"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        Rebuild
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(clientMessage, 'Copied')}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#087F78] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#066963]"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      Copy message
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={8}
+                  value={clientMessage}
+                  onChange={(e) => {
+                    setMessageCustomized(true);
+                    setClientMessage(e.target.value);
+                  }}
+                  aria-label="Message to client"
+                  className="w-full resize-y rounded-xl border border-[#D7D1C5] bg-[#FAF9F6] px-3.5 py-3 text-sm leading-relaxed text-[#142131] focus:border-[#087F78] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
+                />
+              </section>
+            </div>
           )}
         </section>
       </div>
+
+      {/* Copied Toast */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold shadow-lg ${
+            toast.isError
+              ? 'bg-red-700 text-white'
+              : 'bg-[#142131] text-white'
+          }`}
+        >
+          {!toast.isError && <Check className="h-3.5 w-3.5 text-green-400" />}
+          <span>{toast.message}</span>
+        </div>
+      )}
     </div>
   );
 }

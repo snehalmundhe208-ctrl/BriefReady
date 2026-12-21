@@ -910,6 +910,7 @@ export async function analyzeStatelessRequest({ text, projectType = 'General Sof
       priorityRank: priorityMeta.rank,
       category: req.category,
       question: req.question,
+      originalQuote: req.originalQuote || null,
       relatedRequirementId: req.id,
       relatedRequirementText: req.text,
     });
