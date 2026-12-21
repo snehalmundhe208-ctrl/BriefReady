@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { Logo } from './Logo.jsx';
 
 export function Footer() {
   const year = new Date().getFullYear();
@@ -7,19 +8,9 @@ export function Footer() {
     <footer className="border-t border-[#D9CBBF] bg-[#FAF5F0]">
       <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-6 py-7 sm:flex-row sm:px-8">
         <div className="flex items-center gap-2.5">
-          <span className="flex h-7 w-7 items-center justify-center rounded-md bg-[#00288E] text-white">
-            <svg viewBox="0 0 24 24" fill="none" className="h-4 w-4" aria-hidden="true">
-              <path d="M6 4H14L19 9V20H6V4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
-              <path d="M14 4V9H19" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
-              <path d="M9 13H15M9 16H13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            </svg>
-          </span>
-          <span
-            className="text-lg font-semibold text-[#1A1B22]"
-            style={{ fontFamily: '"Afacad Flux", sans-serif' }}
-          >
-            BriefReady
-          </span>
+          <Link to="/" aria-label="BriefReady Home">
+            <Logo size="sm" />
+          </Link>
           <span className="hidden text-xs text-[#444653] sm:inline">
             &mdash; Turn vague client ideas into clear project briefs.
           </span>
