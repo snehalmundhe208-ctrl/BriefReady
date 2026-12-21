@@ -219,20 +219,3 @@ node --test tests/*.test.js
 
 ---
 
-## Git Workflow
-
-Before making or committing changes, pull the latest updates and verify that ignored files (`.env`, `.neon`, `node_modules`) are not tracked:
-
-```bash
-# Pull latest changes from main
-git pull origin main
-
-# Check modified files
-git status
-
-# Stage, commit, and push your changes
-git add .
-git commit -m "feat: describe your change"
-git push origin main
-```
-
