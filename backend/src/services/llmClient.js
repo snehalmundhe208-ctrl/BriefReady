@@ -1,3 +1,5 @@
+import { env } from '../config/env.js';
+
 const SHARED_DEADLINE_MS = 40000;
 const ATTEMPT_TIMEOUT_MS = 25000;
 const RETRY_DELAYS_MS = [1000, 2000];
@@ -120,12 +122,15 @@ export async function callLLM(systemPrompt, userText, maxTokens = 1024, options 
     typeof options?.temperature === 'number' && Number.isFinite(options.temperature)
       ? options.temperature
       : 0;
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  const primaryModel = (process.env.GEMINI_MODEL || '').trim();
+  const apiKey = (process.env.GEMINI_API_KEY || env.geminiApiKey || '').trim();
+  const primaryModel = (process.env.GEMINI_MODEL || env.geminiModel || '').trim();
   const fallbackModel = (process.env.GEMINI_FALLBACK_MODEL || '').trim();
 
-  if (!apiKey || !primaryModel) {
-    throw new Error('Missing GEMINI_API_KEY or GEMINI_MODEL environment variable');
+  if (!apiKey) {
+    throw new Error('Missing GEMINI_API_KEY environment variable');
+  }
+  if (!primaryModel) {
+    throw new Error('Missing GEMINI_MODEL environment variable');
   }
 
   const deadlineMs =
