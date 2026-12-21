@@ -2,16 +2,38 @@ import { prisma } from '../config/prisma.js';
 import { AppError } from '../middleware/errorHandler.js';
 
 const DELIVERABLE_KEYWORDS = [
-  { match: /(dashboard|portal|web app|website|app|platform)/i, label: 'Responsive web application interface' },
-  { match: /(mobile|ios|android)/i, label: 'Mobile-friendly experience / responsive layouts' },
-  { match: /(auth|login|role|permission|admin)/i, label: 'User roles and access control specification' },
-  { match: /(api|integrat|webhook|crm|payment|stripe|slack)/i, label: 'API and third-party integration specification' },
-  { match: /(design|wireframe|brand|ui|ux|theme)/i, label: 'UI/UX wireframes and design system' },
-  { match: /(report|export|pdf|csv|analytics|metric)/i, label: 'Reporting and document export capabilities' },
-  { match: /(timeline|milestone|launch|phase)/i, label: 'Phased delivery roadmap and launch checklist' },
+  { match: /\b(dashboard|portal|web app|website|site|app|platform|storefront|webpage)\b/i, label: 'Responsive web application / website interface' },
+  { match: /\b(shop|store|e-?commerce|cart|checkout|catalog|catalogue|product|products|bakery|menu|order|orders)\b/i, label: 'Product catalog / menu and ordering flow' },
+  { match: /\b(mobile|ios|android|app|phone)\b/i, label: 'Mobile-friendly experience / responsive layouts' },
+  { match: /\b(auth|login|signup|role|roles|permission|permissions|admin)\b/i, label: 'User roles and access control specification' },
+  { match: /\b(api|apis|integrat\w*|webhook|crm|payment|payments|stripe|razorpay|upi|whatsapp|slack|inventory)\b/i, label: 'API and third-party integration specification' },
+  { match: /\b(logo|brand|branding|palette|color|colors|font|fonts|typography|identity|packaging)\b/i, label: 'Brand identity kit (logo, colors, typography, guidelines)' },
+  { match: /\b(design|wireframe|wireframes|ui|ux|theme|layout|look)\b/i, label: 'UI/UX wireframes and design system' },
+  { match: /\b(report|reports|export|pdf|csv|analytics|metric|metrics)\b/i, label: 'Reporting and document export capabilities' },
+  { match: /\b(seo|google|map|maps|contact|booking|bookings|form|forms)\b/i, label: 'Contact / inquiry flow and local search setup' },
+  { match: /\b(timeline|milestone|milestones|launch|phase|phases)\b/i, label: 'Phased delivery roadmap and launch checklist' },
 ];
 
-export function deriveDeliverables(confirmedRequirements) {
+const DEFAULT_DELIVERABLES_BY_TYPE = {
+  Website: [
+    'Responsive website design & sitemap',
+    'Core page implementation and launch checklist',
+  ],
+  'Mobile App': [
+    'Core user flows and mobile screen wireframes',
+    'App build plan and release checklist',
+  ],
+  Branding: [
+    'Primary logo concepts and visual direction',
+    'Brand guidelines (palette, typography, usage rules)',
+  ],
+  'General Software': [
+    'Structured project scope and functional specification',
+    'Implementation plan based on confirmed requirements',
+  ],
+};
+
+export function deriveDeliverables(confirmedRequirements, projectType = '') {
   const deliverables = [];
   const seen = new Set();
 
@@ -28,13 +50,14 @@ export function deriveDeliverables(confirmedRequirements) {
   }
 
   if (deliverables.length === 0 && confirmedRequirements.length > 0) {
-    deliverables.push({
-      title: 'Structured project scope and functional specification',
-      sourceRequirementId: confirmedRequirements[0].id,
-    });
-    deliverables.push({
-      title: 'Implementation plan based on confirmed requirements',
-      sourceRequirementId: confirmedRequirements[0].id,
+    const fallbackLabels =
+      DEFAULT_DELIVERABLES_BY_TYPE[projectType] ||
+      DEFAULT_DELIVERABLES_BY_TYPE['General Software'];
+    fallbackLabels.forEach((label) => {
+      deliverables.push({
+        title: label,
+        sourceRequirementId: confirmedRequirements[0].id,
+      });
     });
   }
 
