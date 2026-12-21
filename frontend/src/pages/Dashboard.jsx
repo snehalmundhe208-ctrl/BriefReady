@@ -6,6 +6,7 @@ import {
   Database,
   FileText,
   FolderOpen,
+  Calculator,
   Loader2,
   MessageSquareText,
   Plus,
@@ -19,11 +20,13 @@ import { CreateProjectModal } from '../components/CreateProjectModal.jsx';
 import { RequirementsSection } from '../components/RequirementsSection.jsx';
 import { ClientResponsesSection } from '../components/ClientResponsesSection.jsx';
 import { FinalBriefSection } from '../components/FinalBriefSection.jsx';
+import { EstimatorsSection } from '../components/EstimatorsSection.jsx';
 
 const TABS = [
   { id: 'requirements', label: 'Requirements', icon: ClipboardList },
   { id: 'responses', label: 'Client Responses', icon: MessageSquareText },
   { id: 'brief', label: 'Final Brief & PDF', icon: FileText },
+  { id: 'estimates', label: 'Cost & Time Estimates', icon: Calculator },
 ];
 
 function NotificationBanner({ notification, onDismiss }) {
@@ -857,7 +860,9 @@ export default function Dashboard() {
                     />
                   )}
 
-                  {activeTab === 'brief' && (
+                  {activeTab === 'estimates' && (
+                    <EstimatorsSection project={activeProject} />
+                  )}\n\n                  {activeTab === 'brief' && (
                     <FinalBriefSection
                       project={activeProject}
                       brief={activeProject.brief}
