@@ -72,7 +72,7 @@ export async function updateRequirement(id, data) {
 
     await syncBriefIfExists(tx, existing.projectId);
     return updated;
-  });
+  }, { timeout: 20000, maxWait: 10000 });
 }
 
 export async function deleteRequirement(id) {
@@ -85,5 +85,5 @@ export async function deleteRequirement(id) {
     await tx.requirement.delete({ where: { id } });
     await syncBriefIfExists(tx, existing.projectId);
     return { id, projectId: existing.projectId };
-  });
+  }, { timeout: 20000, maxWait: 10000 });
 }

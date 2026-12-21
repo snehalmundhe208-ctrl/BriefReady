@@ -31,6 +31,19 @@
   }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
 @keyframes briefready-flash-green {
   0% {
     box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.55);

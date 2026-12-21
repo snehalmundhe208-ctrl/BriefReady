@@ -1,15 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  BarChart3,
   Calculator,
   CheckCircle2,
   ClipboardList,
   Database,
   FileText,
+  FlaskConical,
+  Flag,
   FolderOpen,
+  GitCompareArrows,
   Loader2,
   MessageSquareText,
   Plus,
@@ -25,12 +29,21 @@ import { BriefClarityBar } from '../components/BriefClarityBar.jsx';
 import { CreateProjectModal } from '../components/CreateProjectModal.jsx';
 import { RequirementsSection } from '../components/RequirementsSection.jsx';
 import { ClientResponsesSection } from '../components/ClientResponsesSection.jsx';
+import { CoverageSection } from '../components/CoverageSection.jsx';
+import { TestCasesSection } from '../components/TestCasesSection.jsx';
+import { ConflictsSection } from '../components/ConflictsSection.jsx';
+import { PrioritySection } from '../components/PrioritySection.jsx';
 import { FinalBriefSection } from '../components/FinalBriefSection.jsx';
 import { EstimatorsSection } from '../components/EstimatorsSection.jsx';
+import { computeCoverage, computeReadinessFromCounts } from '../utils/coverage.js';
 
 const TABS = [
   { id: 'requirements', label: 'Requirements', icon: ClipboardList },
+  { id: 'priorities', label: 'Priority', icon: Flag },
+  { id: 'conflicts', label: 'Conflicts', icon: GitCompareArrows },
   { id: 'responses', label: 'Client Responses', icon: MessageSquareText },
+  { id: 'coverage', label: 'Coverage', icon: BarChart3 },
+  { id: 'testCases', label: 'Test Cases', icon: FlaskConical },
   { id: 'brief', label: 'Final Brief & PDF', icon: FileText },
   { id: 'estimates', label: 'Cost & Time Estimates', icon: Calculator },
 ];
@@ -130,7 +143,25 @@ export default function Dashboard() {
 
   const [generatingBrief, setGeneratingBrief] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [briefError, setBriefError] = useState('');
+
+  // Draft Test Cases states (keyed by projectId, not persisted to DB)
+  const [testCasesByProject, setTestCasesByProject] = useState({});
+  const [generatingTestCases, setGeneratingTestCases] = useState(false);
+  const [testCasesError, setTestCasesError] = useState('');
+
+  // Conflict detector states
+  const [detectingConflicts, setDetectingConflicts] = useState(false);
+  const [conflictError, setConflictError] = useState('');
+  const [lastConflictMeta, setLastConflictMeta] = useState(null);
+
+  // Requirement priority states
+  const [classifyingPriorities, setClassifyingPriorities] = useState(false);
+  const [priorityError, setPriorityError] = useState('');
+  const [lastPriorityMeta, setLastPriorityMeta] = useState(null);
+
   const [lastAnalyzer, setLastAnalyzer] = useState(null);
+  const rawNotesRef = useRef(null);
 
   const notify = useCallback((type, message) => {
     setNotification({ type, message });
@@ -184,10 +215,16 @@ export default function Dashboard() {
   }, [loadProjects]);
 
   useEffect(() => {
+    setBriefError('');
+    setTestCasesError('');
     if (selectedProjectId) {
       loadProjectDetail(selectedProjectId);
       setEditingMeta(false);
       setConfirmDeleteProject(false);
+      setConflictError('');
+      setLastConflictMeta(null);
+      setPriorityError('');
+      setLastPriorityMeta(null);
     } else {
       setActiveProject(null);
     }
@@ -303,10 +340,29 @@ export default function Dashboard() {
         .catch(() => {});
       setActiveTab('requirements');
       setLastAnalyzer(analysis || null);
+      if (analysis?.conflictAnalysisSource) {
+        setLastConflictMeta({
+          analysisSource: analysis.conflictAnalysisSource,
+          conflictsDetected: analysis.conflictsDetected ?? 0,
+          needsReviewCount: analysis.conflictsNeedsReview ?? 0,
+        });
+      }
+      if (analysis?.priorityAnalysisSource) {
+        setLastPriorityMeta({
+          analysisSource: analysis.priorityAnalysisSource,
+          updatedCount: analysis.prioritiesUpdated ?? 0,
+        });
+      }
+      const conflictSuffix =
+        analysis?.conflictsNeedsReview > 0
+          ? ` Detected ${analysis.conflictsNeedsReview} potential conflict${
+              analysis.conflictsNeedsReview === 1 ? '' : 's'
+            } to review.`
+          : '';
       if (analysis?.fallbackUsed) {
         notify(
           'warning',
-          `${analysis.providerError?.message || 'Configured AI provider failed.'} Used heuristic fallback: added ${analysis?.requirementsCreated ?? 0} requirements and ${analysis?.questionsCreated ?? 0} client questions.`
+          `${analysis.providerError?.message || 'Configured AI provider failed.'} Used heuristic fallback (not live AI): added ${analysis?.requirementsCreated ?? 0} requirements and ${analysis?.questionsCreated ?? 0} client questions.${conflictSuffix}`
         );
       } else {
         const sourceLabel =
@@ -317,7 +373,7 @@ export default function Dashboard() {
             : 'heuristic analyzer';
         notify(
           'success',
-          `Analyzed notes with ${sourceLabel}: added ${analysis?.requirementsCreated ?? 0} requirements and ${analysis?.questionsCreated ?? 0} client questions.`
+          `Analyzed notes with ${sourceLabel}: added ${analysis?.requirementsCreated ?? 0} requirements and ${analysis?.questionsCreated ?? 0} client questions.${conflictSuffix}`
         );
       }
     } catch (error) {
@@ -412,24 +468,211 @@ export default function Dashboard() {
     }
   };
 
+  // Requirement priority handlers
+  const handleClassifyPriorities = async (preserveManual = true) => {
+    if (!activeProject) return;
+    setClassifyingPriorities(true);
+    setPriorityError('');
+    try {
+      const res = await projectService.classifyPriorities(activeProject.id, {
+        preserveManual,
+      });
+      const updatedRequirements = res?.data?.requirements || [];
+      const meta = res?.data?.meta || null;
+      setLastPriorityMeta(meta);
+      setActiveProject((prev) => {
+        if (!prev || prev.id !== activeProject.id) return prev;
+        const byId = new Map(updatedRequirements.map((r) => [r.id, r]));
+        const mergedRequirements = (prev.requirements || []).map((req) => {
+          const updated = byId.get(req.id);
+          return updated
+            ? {
+                ...req,
+                priority: updated.priority,
+                priorityReason: updated.priorityReason,
+                prioritySource: updated.prioritySource,
+              }
+            : req;
+        });
+        return { ...prev, requirements: mergedRequirements };
+      });
+      projectService
+        .listProjects()
+        .then((listRes) => setProjects(listRes?.data || []))
+        .catch(() => {});
+
+      const updatedCount = meta?.updatedCount ?? 0;
+      if (meta?.fallbackUsed) {
+        notify(
+          'warning',
+          `${meta.providerError?.message || 'Configured AI provider failed.'} Used heuristic priority classification (not live AI): updated ${updatedCount} requirement${updatedCount === 1 ? '' : 's'}.`
+        );
+      } else {
+        notify(
+          'success',
+          `Priority classification complete: updated ${updatedCount} requirement${updatedCount === 1 ? '' : 's'}${
+            meta?.preservedManualCount > 0
+              ? ` (${meta.preservedManualCount} manual override${
+                  meta.preservedManualCount === 1 ? '' : 's'
+                } preserved)`
+              : ''
+          }.`
+        );
+      }
+    } catch (error) {
+      const msg = error.message || 'Could not classify requirement priorities.';
+      setPriorityError(msg);
+      notify('error', msg);
+    } finally {
+      setClassifyingPriorities(false);
+    }
+  };
+
+  const handleUpdatePriority = async (requirementId, priority) => {
+    setPriorityError('');
+    try {
+      const res = await projectService.updateRequirementPriority(requirementId, {
+        priority,
+      });
+      const updated = res?.data;
+      setActiveProject((prev) => {
+        if (!prev) return prev;
+        const nextRequirements = (prev.requirements || []).map((req) =>
+          req.id === requirementId
+            ? {
+                ...req,
+                priority: updated.priority,
+                priorityReason: updated.priorityReason,
+                prioritySource: updated.prioritySource,
+              }
+            : req
+        );
+        return { ...prev, requirements: nextRequirements };
+      });
+      projectService
+        .listProjects()
+        .then((listRes) => setProjects(listRes?.data || []))
+        .catch(() => {});
+      notify('success', `Priority updated to ${priority.charAt(0) + priority.slice(1).toLowerCase()}.`);
+    } catch (error) {
+      const msg = error.message || 'Could not update requirement priority.';
+      setPriorityError(msg);
+      notify('error', msg);
+    }
+  };
+
+  // Conflict detector handlers
+  const handleDetectConflicts = async () => {
+    if (!activeProject) return;
+    setDetectingConflicts(true);
+    setConflictError('');
+    try {
+      const res = await projectService.detectConflicts(activeProject.id);
+      const conflictsList = res?.data?.conflicts || [];
+      const meta = res?.data?.meta || null;
+      setLastConflictMeta(meta);
+      setActiveProject((prev) =>
+        prev && prev.id === activeProject.id
+          ? { ...prev, conflicts: conflictsList }
+          : prev
+      );
+      projectService
+        .listProjects()
+        .then((listRes) => setProjects(listRes?.data || []))
+        .catch(() => {});
+
+      const count = meta?.conflictsDetected ?? conflictsList.length;
+      if (meta?.fallbackUsed) {
+        notify(
+          'warning',
+          `${meta.providerError?.message || 'Configured AI provider failed.'} Used heuristic conflict check (not live AI): found ${count} potential conflict${count === 1 ? '' : 's'}.`
+        );
+      } else {
+        notify(
+          'success',
+          count > 0
+            ? `Conflict check complete: ${count} potential conflict${count === 1 ? '' : 's'} flagged for review.`
+            : 'Conflict check complete: no potential conflicts detected.'
+        );
+      }
+    } catch (error) {
+      const msg = error.message || 'Could not run conflict detection.';
+      setConflictError(msg);
+      notify('error', msg);
+    } finally {
+      setDetectingConflicts(false);
+    }
+  };
+
+  const handleUpdateConflictStatus = async (conflictId, status) => {
+    setConflictError('');
+    try {
+      const res = await projectService.updateConflictStatus(conflictId, status);
+      const updated = res?.data;
+      setActiveProject((prev) => {
+        if (!prev) return prev;
+        const nextConflicts = (prev.conflicts || []).map((c) =>
+          c.id === conflictId ? updated : c
+        );
+        return { ...prev, conflicts: nextConflicts };
+      });
+      projectService
+        .listProjects()
+        .then((listRes) => setProjects(listRes?.data || []))
+        .catch(() => {});
+      notify(
+        'success',
+        status === 'RESOLVED'
+          ? 'Conflict marked as Resolved.'
+          : 'Conflict marked as Needs Review.'
+      );
+    } catch (error) {
+      const msg = error.message || 'Could not update conflict status.';
+      setConflictError(msg);
+      notify('error', msg);
+    }
+  };
+
+  // Brief & PDF handlers
   const handleGenerateBrief = async () => {
     if (!activeProject) return;
     setGeneratingBrief(true);
+    setBriefError('');
     try {
       await projectService.generateBrief(activeProject.id);
       await refreshActive();
       setActiveTab('brief');
       notify('success', 'Final project brief generated from the latest saved requirements.');
     } catch (error) {
-      notify('error', error.message || 'Could not generate final brief.');
+      const message = error.message || 'Could not generate final brief.';
+      setBriefError(message);
+      notify('error', message);
     } finally {
       setGeneratingBrief(false);
     }
   };
 
+  const handleSaveBriefField = async (fieldKey, value) => {
+    if (!activeProject) return null;
+    setBriefError('');
+    const res = await projectService.updateBriefFields(activeProject.id, {
+      [fieldKey]: value,
+    });
+    const updatedBrief = res?.data || null;
+    if (updatedBrief) {
+      setActiveProject((prev) => (prev ? { ...prev, brief: updatedBrief } : prev));
+    }
+    projectService
+      .listProjects()
+      .then((listRes) => setProjects(listRes?.data || []))
+      .catch(() => {});
+    return updatedBrief;
+  };
+
   const handleExportPdf = async () => {
     if (!activeProject || !activeProject.brief) return;
     setExportingPdf(true);
+    setBriefError('');
     try {
       const { filename } = await projectService.exportBriefPdf(
         activeProject.id,
@@ -437,18 +680,88 @@ export default function Dashboard() {
       );
       notify('success', `Exported PDF: ${filename}`);
     } catch (error) {
-      notify('error', error.message || 'Could not export PDF.');
+      const message = error.message || 'Could not export PDF.';
+      setBriefError(message);
+      notify('error', message);
     } finally {
       setExportingPdf(false);
     }
   };
 
+  const handleGenerateTestCases = async () => {
+    if (!activeProject) return;
+    setGeneratingTestCases(true);
+    setTestCasesError('');
+    try {
+      const res = await projectService.generateTestCases(activeProject.id);
+      const payload = res?.data;
+      const stampedCases = (payload?.testCases || []).map((tc, idx) => ({
+        ...tc,
+        localId: `tc-${Date.now()}-${idx}`,
+      }));
+      setTestCasesByProject((prev) => ({
+        ...prev,
+        [activeProject.id]: {
+          source: payload?.source || 'ai',
+          requirements: payload?.requirements || [],
+          testCases: stampedCases,
+        },
+      }));
+      if (payload?.source === 'fallback') {
+        notify('warning', 'AI was unavailable. Basic template test cases were generated.');
+      } else {
+        notify('success', `Generated ${stampedCases.length} draft test cases.`);
+      }
+    } catch (error) {
+      const message = error.message || 'Could not generate draft test cases.';
+      setTestCasesError(message);
+      notify('error', message);
+    } finally {
+      setGeneratingTestCases(false);
+    }
+  };
+
+  const handleUpdateTestCases = (nextCases) => {
+    if (!activeProject) return;
+    setTestCasesByProject((prev) => ({
+      ...prev,
+      [activeProject.id]: {
+        ...(prev[activeProject.id] || { source: 'ai', requirements: [] }),
+        testCases: nextCases,
+      },
+    }));
+  };
+
   const requirements = activeProject?.requirements || [];
+  const highPriorityCount = requirements.filter((r) => r.priority === 'HIGH').length;
+  const conflicts = activeProject?.conflicts || [];
+  const openConflictsCount = conflicts.filter(
+    (c) => c.status === 'NEEDS_REVIEW'
+  ).length;
   const questions = activeProject?.questions || [];
+  const confirmedRequirements = requirements.filter((r) => r.category === 'CONFIRMED');
+  const currentTestCaseData = activeProject
+    ? testCasesByProject[activeProject.id] || null
+    : null;
+  const coverageSummary = computeCoverage(requirements);
   const pendingSuggestionsCount = questions.reduce((count, q) => {
     const latest = q.responses?.[0];
     return count + (latest?.suggestions?.some((s) => s.status === 'PENDING') ? 1 : 0);
   }, 0);
+  const tabBadges = {
+    requirements: requirements.length,
+    priorities: requirements.length,
+    conflicts: conflicts.length,
+    responses: questions.length,
+    coverage: requirements.length > 0 ? `${coverageSummary.readinessScore}%` : null,
+    testCases: currentTestCaseData ? currentTestCaseData.testCases.length : null,
+    brief: activeProject?.brief ? `v${activeProject.brief.version}` : null,
+  };
+
+  const handleFocusAnalyze = () => {
+    rawNotesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    rawNotesRef.current?.focus();
+  };
 
   const activeConfirmed = requirements.filter((r) => r.category === 'CONFIRMED').length;
   const activeUnclear = requirements.filter((r) => r.category === 'UNCLEAR').length;
@@ -1075,12 +1388,12 @@ export default function Dashboard() {
                     onSubmit={handleAnalyze}
                     className="flex flex-col rounded-xl border border-[#E5E0D5] bg-white p-5 shadow-[0_1px_2px_rgba(20,33,49,0.03)] xl:col-span-7"
                   >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
                         <h3 className="font-display text-sm font-bold text-[#142131]">
                           Client Notes &amp; AI Requirement Extraction
                         </h3>
-                        <p className="text-xs text-[#55606E]">
+                        <p className="mt-0.5 text-xs text-[#55606E]">
                           Paste emails or call notes to extract Confirmed, Unclear, and Missing requirements.
                         </p>
                       </div>
@@ -1134,11 +1447,12 @@ export default function Dashboard() {
                     </div>
 
                     <textarea
-                      rows={4}
+                      ref={rawNotesRef}
+                      rows={5}
                       value={rawNotes}
                       onChange={(e) => setRawNotes(e.target.value)}
                       placeholder="e.g., We need a client portal to track deliverables. It should look modern and fast. Clients must upload feedback files. Maybe add Slack notifications later."
-                      className="mt-3 w-full flex-1 rounded-lg border border-[#D7D1C5] bg-[#FAF9F6] px-3.5 py-2.5 text-[13px] leading-relaxed text-[#142131] placeholder:text-[#8A94A0] focus:border-[#087F78] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
+                      className="mt-3 w-full flex-1 rounded-[10px] border border-[#D7D1C5] bg-[#FAF9F6] px-3.5 py-2.5 text-sm leading-relaxed text-[#142131] placeholder:text-[#55606E]/70 focus:border-[#00288E] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#00288E]/20"
                     />
 
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
@@ -1162,61 +1476,62 @@ export default function Dashboard() {
                       <button
                         type="submit"
                         disabled={analyzing}
-                        className="inline-flex items-center gap-2 rounded-lg bg-[#142131] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#087F78] disabled:opacity-60"
+                        className="inline-flex min-h-[40px] items-center gap-2 rounded-[8px] bg-[#00288E] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#1E40AF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] focus-visible:ring-offset-2 disabled:opacity-60"
                       >
                         {analyzing ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
                           <Sparkles className="h-3.5 w-3.5" />
                         )}
-                        {analyzing ? 'Analyzing…' : 'Analyze Requirements'}
+                        {analyzing ? 'Analyzing…' : 'Analyze requirements'}
                       </button>
                     </div>
                   </form>
                 </div>
 
-                {/* Underline workspace tabs */}
-                <div className="flex flex-wrap gap-1 border-b border-[#E5E0D5]">
+                {/* Workspace Section Tabs */}
+                <div className="flex flex-wrap items-center gap-1.5 border-b border-[#D9CBBF] pb-3">
                   {TABS.map((tab) => {
                     const Icon = tab.icon;
                     const isActive = activeTab === tab.id;
-                    const badgeCount =
-                      tab.id === 'requirements'
-                        ? requirements.length
-                        : tab.id === 'responses'
-                        ? questions.length
-                        : tab.id === 'brief' && activeProject.brief
-                        ? `v${activeProject.brief.version}`
-                        : null;
+                    const badgeCount = tabBadges[tab.id] ?? null;
 
                     return (
                       <button
                         key={tab.id}
                         type="button"
                         onClick={() => setActiveTab(tab.id)}
-                        className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-[13px] font-semibold transition-colors ${
+                        className={`inline-flex min-h-[40px] items-center gap-2 rounded-[8px] px-3.5 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] focus-visible:ring-offset-2 ${
                           isActive
-                            ? 'border-[#087F78] text-[#142131]'
-                            : 'border-transparent text-[#55606E] hover:border-[#CFC8BA] hover:text-[#142131]'
+                            ? 'bg-[#DDE1FF] text-[#242E56]'
+                            : 'text-[#444653] hover:bg-[#F4ECE4] hover:text-[#1A1B22]'
                         }`}
                       >
-                        <Icon
-                          className={`h-4 w-4 ${isActive ? 'text-[#087F78]' : 'text-[#7B8490]'}`}
-                        />
-                        {tab.label}
+                        <Icon className="h-4 w-4" aria-hidden="true" />
+                        <span>{tab.label}</span>
                         {badgeCount !== null && (
                           <span
-                            className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold ${
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
                               isActive
-                                ? 'bg-[#E6F2F1] text-[#066963]'
-                                : 'bg-[#ECE7DD] text-[#55606E]'
+                                ? 'bg-white text-[#00288E]'
+                                : 'bg-[#EDE2D6] text-[#444653]'
                             }`}
                           >
                             {badgeCount}
                           </span>
                         )}
+                        {tab.id === 'priorities' && highPriorityCount > 0 && (
+                          <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                            {highPriorityCount} high
+                          </span>
+                        )}
+                        {tab.id === 'conflicts' && openConflictsCount > 0 && (
+                          <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                            {openConflictsCount} review
+                          </span>
+                        )}
                         {tab.id === 'responses' && pendingSuggestionsCount > 0 && (
-                          <span className="rounded-md bg-[#087F78] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          <span className="rounded-full bg-[#00288E] px-2 py-0.5 text-[10px] font-bold tabular-nums text-white">
                             {pendingSuggestionsCount} pending
                           </span>
                         )}
@@ -1235,6 +1550,31 @@ export default function Dashboard() {
                     />
                   )}
 
+                  {activeTab === 'priorities' && (
+                    <PrioritySection
+                      requirements={requirements}
+                      classifying={classifyingPriorities}
+                      error={priorityError}
+                      lastMeta={lastPriorityMeta}
+                      onClassifyPriorities={handleClassifyPriorities}
+                      onUpdatePriority={handleUpdatePriority}
+                      onDismissError={() => setPriorityError('')}
+                    />
+                  )}
+
+                  {activeTab === 'conflicts' && (
+                    <ConflictsSection
+                      conflicts={conflicts}
+                      requirements={requirements}
+                      detecting={detectingConflicts}
+                      error={conflictError}
+                      lastMeta={lastConflictMeta}
+                      onDetectConflicts={handleDetectConflicts}
+                      onUpdateConflictStatus={handleUpdateConflictStatus}
+                      onDismissError={() => setConflictError('')}
+                    />
+                  )}
+
                   {activeTab === 'responses' && (
                     <ClientResponsesSection
                       questions={questions}
@@ -1248,6 +1588,32 @@ export default function Dashboard() {
                     />
                   )}
 
+                  {activeTab === 'coverage' && (
+                    <CoverageSection
+                      requirements={requirements}
+                      loading={loadingProject && activeProject.id !== selectedProjectId}
+                      onRetry={refreshActive}
+                      onGoToRequirements={() => setActiveTab('requirements')}
+                      onFocusAnalyze={handleFocusAnalyze}
+                    />
+                  )}
+
+                  {activeTab === 'testCases' && (
+                    <TestCasesSection
+                      projectTitle={activeProject.title}
+                      confirmedRequirements={confirmedRequirements}
+                      testCaseData={currentTestCaseData}
+                      loading={
+                        generatingTestCases ||
+                        (loadingProject && activeProject.id !== selectedProjectId)
+                      }
+                      error={testCasesError}
+                      onGenerate={handleGenerateTestCases}
+                      onChangeTestCases={handleUpdateTestCases}
+                      onNotify={notify}
+                    />
+                  )}
+
                   {activeTab === 'estimates' && (
                     <EstimatorsSection project={activeProject} />
                   )}
@@ -1257,10 +1623,15 @@ export default function Dashboard() {
                       project={activeProject}
                       brief={activeProject.brief}
                       hasRequirements={requirements.length > 0}
+                      loading={loadingProject && activeProject.id !== selectedProjectId}
+                      error={briefError}
                       generating={generatingBrief}
                       exporting={exportingPdf}
                       onGenerateBrief={handleGenerateBrief}
                       onExportPdf={handleExportPdf}
+                      onSaveField={handleSaveBriefField}
+                      onRetry={refreshActive}
+                      onNotify={notify}
                     />
                   )}
                 </div>

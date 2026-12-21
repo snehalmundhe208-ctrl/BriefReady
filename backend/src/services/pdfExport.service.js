@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit';
+import { buildStructuredFields, mergeFieldOverrides } from './briefFields.js';
 
 const COLORS = {
   ink: '#142131',

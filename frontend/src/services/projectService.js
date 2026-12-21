@@ -44,6 +44,30 @@ export const projectService = {
       method: 'DELETE',
     }),
 
+  // Requirement Priority
+  classifyPriorities: (projectId, { preserveManual = true } = {}) =>
+    apiRequest(`/projects/${projectId}/priorities/classify`, {
+      method: 'POST',
+      body: JSON.stringify({ preserveManual }),
+    }),
+  updateRequirementPriority: (requirementId, payload) =>
+    apiRequest(`/requirements/${requirementId}/priority`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  // Requirement Conflict Detector
+  getConflicts: (projectId) => apiRequest(`/projects/${projectId}/conflicts`),
+  detectConflicts: (projectId) =>
+    apiRequest(`/projects/${projectId}/conflicts/detect`, {
+      method: 'POST',
+    }),
+  updateConflictStatus: (conflictId, status) =>
+    apiRequest(`/conflicts/${conflictId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+
   // Client Questions & Responses
   createQuestion: (projectId, data) =>
     apiRequest(`/projects/${projectId}/questions`, {
@@ -87,6 +111,17 @@ export const projectService = {
       method: 'POST',
     }),
   getBrief: (projectId) => apiRequest(`/projects/${projectId}/brief`),
+  updateBriefFields: (projectId, fieldOverrides) =>
+    apiRequest(`/projects/${projectId}/brief/fields`, {
+      method: 'PATCH',
+      body: JSON.stringify({ fieldOverrides }),
+    }),
+
+  // Draft Test Cases
+  generateTestCases: (projectId) =>
+    apiRequest(`/projects/${projectId}/test-cases`, {
+      method: 'POST',
+    }),
 
   async exportBriefPdf(projectId, fallbackTitle = 'project-brief') {
     const url = `${API_BASE_URL}/projects/${projectId}/brief/export-pdf`;
