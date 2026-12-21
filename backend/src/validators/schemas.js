@@ -23,6 +23,22 @@ export const updateProjectSchema = z
     message: 'At least one field must be provided for update',
   });
 
+export const projectTypeEnum = z.enum([
+  'Website',
+  'Mobile App',
+  'Branding',
+  'General Software',
+]);
+
+export const analyzeStatelessSchema = z.object({
+  text: z
+    .string({ required_error: "Please paste the client's message before analyzing." })
+    .trim()
+    .min(5, 'Please enter at least 5 characters of the client message.')
+    .max(6000, 'Client message must be 6,000 characters or fewer.'),
+  projectType: projectTypeEnum.default('General Software'),
+});
+
 export const analyzeRequirementsSchema = z.object({
   rawNotes: z.string().trim().min(10, 'Please enter at least 10 characters of client notes').max(15000).optional(),
   replaceExisting: z.boolean().optional(),
