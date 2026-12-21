@@ -91,7 +91,7 @@ export function BriefPreviewCard() {
       </div>
 
       <p className="mt-4 text-center text-[11px] text-[#7B8490]">
-        Conceptual preview &mdash; AI brief generation will be added in a future phase.
+        Structured BriefReady workflow &middot; Verified quotes &amp; PDF export
       </p>
     </div>
   );

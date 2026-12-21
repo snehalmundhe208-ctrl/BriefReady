@@ -52,6 +52,7 @@ export async function exportBriefPdf(req, res, next) {
     const pdfBuffer = await generateBriefPdfBuffer({
       project: briefWithProject.project,
       brief: briefWithProject,
+      estimates: briefWithProject.estimates || { cost: null, time: null },
     });
 
     res.setHeader('Content-Type', 'application/pdf');

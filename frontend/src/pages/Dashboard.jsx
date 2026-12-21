@@ -1,21 +1,27 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Calculator,
   CheckCircle2,
   ClipboardList,
   Database,
   FileText,
   FolderOpen,
-  Calculator,
   Loader2,
   MessageSquareText,
   Plus,
   RefreshCw,
+  Search,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import { projectService } from '../services/projectService.js';
-import { fetchHealthStatus } from '../services/healthService.js';
+import { useApiHealth } from '../hooks/useApiHealth.js';
+import { usePreferences } from '../hooks/usePreferences.js';
+import { BriefClarityBar } from '../components/BriefClarityBar.jsx';
 import { CreateProjectModal } from '../components/CreateProjectModal.jsx';
 import { RequirementsSection } from '../components/RequirementsSection.jsx';
 import { ClientResponsesSection } from '../components/ClientResponsesSection.jsx';
@@ -37,12 +43,12 @@ function NotificationBanner({ notification, onDismiss }) {
   return (
     <div
       role={isError ? 'alert' : 'status'}
-      className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+      className={`flex items-start justify-between gap-3 rounded-[12px] border px-4 py-2.5 text-[13px] ${
         isError
-          ? 'border-rose-200 bg-rose-50 text-rose-800'
+          ? 'border-[#BA1A1A]/30 bg-[#FFDAD6] text-[#93000A]'
           : isWarning
-          ? 'border-amber-200 bg-amber-50 text-amber-900'
-          : 'border-[#CBE4E1] bg-[#E6F2F1] text-[#066963]'
+          ? 'border-[#D9CBBF] bg-[#FEF3C7] text-[#92400E]'
+          : 'border-[#D9CBBF] bg-[#DCFCE7] text-[#166534]'
       }`}
     >
       <div className="flex items-start gap-2.5">
@@ -64,94 +70,114 @@ function NotificationBanner({ notification, onDismiss }) {
   );
 }
 
+function ClarityGauge({ percent }) {
+  const radius = 18;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference - (percent / 100) * circumference;
+  return (
+    <svg width="48" height="48" viewBox="0 0 48 48" className="shrink-0 -rotate-90" aria-hidden="true">
+      <circle cx="24" cy="24" r={radius} fill="none" stroke="#EDE2D6" strokeWidth="4.5" />
+      <circle
+        cx="24"
+        cy="24"
+        r={radius}
+        fill="none"
+        stroke="#00288E"
+        strokeWidth="4.5"
+        strokeLinecap="round"
+        strokeDasharray={circumference}
+        strokeDashoffset={offset}
+        className="transition-all duration-300"
+      />
+    </svg>
+  );
+}
+
 export default function Dashboard() {
+  const { pathname } = useLocation();
+  const isProjectsRoute = pathname.startsWith('/projects');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const selectedProjectId = searchParams.get('project');
+
+  const { ai: aiConfig } = useApiHealth();
+  const { preferences } = usePreferences();
+
   const [projects, setProjects] = useState([]);
-  const [selectedProjectId, setSelectedProjectId] = useState(null);
   const [activeProject, setActiveProject] = useState(null);
-  const [activeTab, setActiveTab] = useState('requirements');
+  const [activeTab, setActiveTab] = useState(
+    preferences.defaultDashboardTab || 'requirements'
+  );
 
   const [loadingList, setLoadingList] = useState(true);
   const [loadingProject, setLoadingProject] = useState(false);
   const [dbError, setDbError] = useState('');
 
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [confirmDeleteProject, setConfirmDeleteProject] = useState(false);
+  const [deletingProject, setDeletingProject] = useState(false);
   const [notification, setNotification] = useState(null);
 
-  // Project details & raw notes editing
+  const [projectSearch, setProjectSearch] = useState('');
+  const [projectStatusFilter, setProjectStatusFilter] = useState('ALL');
+
   const [rawNotes, setRawNotes] = useState('');
   const [analyzing, setAnalyzing] = useState(false);
   const [replaceExisting, setReplaceExisting] = useState(false);
   const [editingMeta, setEditingMeta] = useState(false);
   const [metaDraft, setMetaDraft] = useState({ title: '', clientName: '', description: '' });
   const [savingMeta, setSavingMeta] = useState(false);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
 
-  // Brief & PDF states
   const [generatingBrief, setGeneratingBrief] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
-
-  // Live AI provider status (non-secret metadata from /api/health)
-  const [aiConfig, setAiConfig] = useState(null);
   const [lastAnalyzer, setLastAnalyzer] = useState(null);
 
   const notify = useCallback((type, message) => {
     setNotification({ type, message });
   }, []);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchHealthStatus(controller.signal)
-      .then((res) => setAiConfig(res?.data?.ai || null))
-      .catch(() => {});
-    return () => controller.abort();
-  }, []);
-
-  const loadProjects = useCallback(async (preferredId = null) => {
+  const loadProjects = useCallback(async () => {
     setLoadingList(true);
     setDbError('');
     try {
       const response = await projectService.listProjects();
-      const list = response?.data || [];
-      setProjects(list);
-
-      const nextId =
-        preferredId && list.some((p) => p.id === preferredId)
-          ? preferredId
-          : list[0]?.id || null;
-      setSelectedProjectId(nextId);
+      setProjects(response?.data || []);
     } catch (error) {
       setDbError(error.message || 'Unable to load projects from the database.');
       setProjects([]);
-      setSelectedProjectId(null);
       setActiveProject(null);
     } finally {
       setLoadingList(false);
     }
   }, []);
 
-  const loadProjectDetail = useCallback(async (projectId) => {
-    if (!projectId) {
-      setActiveProject(null);
-      return;
-    }
+  const loadProjectDetail = useCallback(
+    async (projectId) => {
+      if (!projectId) {
+        setActiveProject(null);
+        return;
+      }
 
-    setLoadingProject(true);
-    try {
-      const response = await projectService.getProject(projectId);
-      const proj = response?.data || null;
-      setActiveProject(proj);
-      setRawNotes(proj?.rawNotes || '');
-      setMetaDraft({
-        title: proj?.title || '',
-        clientName: proj?.clientName || '',
-        description: proj?.description || '',
-      });
-    } catch (error) {
-      notify('error', error.message || 'Failed to load project workspace.');
-      setActiveProject(null);
-    } finally {
-      setLoadingProject(false);
-    }
-  }, [notify]);
+      setLoadingProject(true);
+      try {
+        const response = await projectService.getProject(projectId);
+        const proj = response?.data || null;
+        setActiveProject(proj);
+        setRawNotes(proj?.rawNotes || '');
+        setMetaDraft({
+          title: proj?.title || '',
+          clientName: proj?.clientName || '',
+          description: proj?.description || '',
+        });
+      } catch (error) {
+        notify('error', error.message || 'Failed to load project workspace.');
+        setActiveProject(null);
+      } finally {
+        setLoadingProject(false);
+      }
+    },
+    [notify]
+  );
 
   useEffect(() => {
     loadProjects();
@@ -161,10 +187,20 @@ export default function Dashboard() {
     if (selectedProjectId) {
       loadProjectDetail(selectedProjectId);
       setEditingMeta(false);
+      setConfirmDeleteProject(false);
     } else {
       setActiveProject(null);
     }
   }, [selectedProjectId, loadProjectDetail]);
+
+  const openProjectWorkspace = (projectId) => {
+    setActiveTab(preferences.defaultDashboardTab || 'requirements');
+    setSearchParams({ project: projectId });
+  };
+
+  const closeProjectWorkspace = () => {
+    setSearchParams({});
+  };
 
   const refreshActive = async () => {
     if (!selectedProjectId) return;
@@ -180,24 +216,41 @@ export default function Dashboard() {
   const handleCreateProject = async (data) => {
     const res = await projectService.createProject(data);
     const created = res?.data;
-    await loadProjects(created?.id);
-    setActiveTab('requirements');
+    await loadProjects();
+    if (created?.id) {
+      setActiveTab(preferences.defaultDashboardTab || 'requirements');
+      setSearchParams({ project: created.id });
+    }
     notify('success', `Project "${created.title}" created.`);
   };
 
   const handleDeleteProject = async () => {
     if (!activeProject) return;
-    const confirmed = window.confirm(
-      `Delete project "${activeProject.title}" and all associated requirements, questions, responses, and briefs?`
-    );
-    if (!confirmed) return;
-
+    setDeletingProject(true);
     try {
       await projectService.deleteProject(activeProject.id);
+      setConfirmDeleteProject(false);
       notify('success', `Project "${activeProject.title}" deleted.`);
+      setSearchParams({}, { replace: true });
       await loadProjects();
     } catch (error) {
       notify('error', error.message || 'Could not delete project.');
+    } finally {
+      setDeletingProject(false);
+    }
+  };
+
+  const handleStatusChange = async (nextStatus) => {
+    if (!activeProject || activeProject.status === nextStatus) return;
+    setUpdatingStatus(true);
+    try {
+      await projectService.updateProject(activeProject.id, { status: nextStatus });
+      await refreshActive();
+      notify('success', `Project status updated to ${nextStatus}.`);
+    } catch (error) {
+      notify('error', error.message || 'Could not update project status.');
+    } finally {
+      setUpdatingStatus(false);
     }
   };
 
@@ -253,7 +306,7 @@ export default function Dashboard() {
       if (analysis?.fallbackUsed) {
         notify(
           'warning',
-          `${analysis.providerError?.message || 'Configured AI provider failed.'} Used heuristic fallback (not live AI): added ${analysis?.requirementsCreated ?? 0} requirements and ${analysis?.questionsCreated ?? 0} client questions.`
+          `${analysis.providerError?.message || 'Configured AI provider failed.'} Used heuristic fallback: added ${analysis?.requirementsCreated ?? 0} requirements and ${analysis?.questionsCreated ?? 0} client questions.`
         );
       } else {
         const sourceLabel =
@@ -274,7 +327,6 @@ export default function Dashboard() {
     }
   };
 
-  // Requirement handlers
   const handleAddRequirement = async (data) => {
     if (!activeProject) return;
     await projectService.createRequirement(activeProject.id, data);
@@ -303,7 +355,6 @@ export default function Dashboard() {
     }
   };
 
-  // Client Question / Response handlers
   const handleAddQuestion = async (data) => {
     if (!activeProject) return;
     await projectService.createQuestion(activeProject.id, data);
@@ -330,20 +381,14 @@ export default function Dashboard() {
     if (meta?.fallbackUsed) {
       notify(
         'warning',
-        `${meta.providerError?.message || 'Configured AI provider failed.'} Generated a heuristic suggestion (not live AI) for your review.`
+        `${meta.providerError?.message || 'Configured AI provider failed.'} Generated a heuristic suggestion for review.`
       );
     } else if (meta?.analysisSource === 'gemini') {
-      notify(
-        'success',
-        `Gemini (${meta.model || 'gemini-3.5-flash-lite'}) suggestion is ready for your review.`
-      );
+      notify('success', 'Gemini suggestion is ready for review.');
     } else if (meta?.analysisSource === 'openai') {
-      notify(
-        'success',
-        `OpenAI (${meta.model || 'gpt-4o-mini'}) suggestion is ready for your review.`
-      );
+      notify('success', 'OpenAI suggestion is ready for review.');
     } else {
-      notify('success', 'Heuristic suggestion is ready for your review.');
+      notify('success', 'Heuristic suggestion is ready for review.');
     }
   };
 
@@ -367,7 +412,6 @@ export default function Dashboard() {
     }
   };
 
-  // Brief & PDF handlers
   const handleGenerateBrief = async () => {
     if (!activeProject) return;
     setGeneratingBrief(true);
@@ -406,91 +450,125 @@ export default function Dashboard() {
     return count + (latest?.suggestions?.some((s) => s.status === 'PENDING') ? 1 : 0);
   }, 0);
 
+  const activeConfirmed = requirements.filter((r) => r.category === 'CONFIRMED').length;
+  const activeUnclear = requirements.filter((r) => r.category === 'UNCLEAR').length;
+  const activeMissing = requirements.filter((r) => r.category === 'MISSING').length;
+
+  const workspaceStats = useMemo(() => {
+    let confirmedTotal = 0;
+    let unclearTotal = 0;
+    let missingTotal = 0;
+    let briefsReady = 0;
+    let activeCount = 0;
+    let draftCount = 0;
+    let archivedCount = 0;
+    for (const p of projects) {
+      confirmedTotal += p.requirementCounts?.confirmed ?? 0;
+      unclearTotal += p.requirementCounts?.unclear ?? 0;
+      missingTotal += p.requirementCounts?.missing ?? 0;
+      if (p.brief) briefsReady += 1;
+      if (p.status === 'ACTIVE') activeCount += 1;
+      else if (p.status === 'ARCHIVED') archivedCount += 1;
+      else draftCount += 1;
+    }
+    const allReqs = confirmedTotal + unclearTotal + missingTotal;
+    const clarityPct = allReqs > 0 ? Math.round((confirmedTotal / allReqs) * 100) : 0;
+    return {
+      totalProjects: projects.length,
+      confirmedTotal,
+      unclearTotal,
+      missingTotal,
+      allReqs,
+      clarityPct,
+      briefsReady,
+      activeCount,
+      draftCount,
+      archivedCount,
+    };
+  }, [projects]);
+
+  const filteredProjects = useMemo(() => {
+    const q = projectSearch.trim().toLowerCase();
+    return projects.filter((proj) => {
+      if (projectStatusFilter !== 'ALL' && proj.status !== projectStatusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        proj.title.toLowerCase().includes(q) ||
+        (proj.clientName || '').toLowerCase().includes(q)
+      );
+    });
+  }, [projects, projectSearch, projectStatusFilter]);
+
+  const rowPad = preferences.tableDensity === 'compact' ? 'py-2.5' : 'py-3.5';
+
   return (
     <div className="space-y-6">
-      {/* Welcome / Project bar */}
-      <section className="rounded-2xl border border-[#E4DFD5] bg-white px-6 py-5 shadow-[0_1px_3px_rgba(20,33,49,0.03)] sm:px-7">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#087F78]">
-              Workspace
-            </p>
-            <h2 className="mt-1 font-display text-2xl font-bold tracking-tight text-[#142131]">
-              Welcome to BriefReady
-            </h2>
-            <p className="mt-1 max-w-2xl text-sm text-[#55606E]">
-              Analyze client notes, edit requirements, integrate client responses, and export shareable PDF briefs.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowCreateModal(true)}
-            disabled={Boolean(dbError)}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#142131] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#087F78] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Plus className="h-4 w-4" />
-            New Project
-          </button>
+      {/* Top Page Header (Title + New Project) */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex flex-col items-start gap-1.5">
+          {selectedProjectId ? (
+            <button
+              type="button"
+              onClick={closeProjectWorkspace}
+              className="mb-1 inline-flex items-center gap-1.5 text-xs font-semibold text-[#00288E] hover:text-[#1E40AF]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to {isProjectsRoute ? 'All Projects' : 'Dashboard Overview'}
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#D9CBBF] bg-[#E8D5C4]/70 px-3 py-1 text-[12px] font-semibold text-[#1A1B22]">
+              <Sparkles className="h-3.5 w-3.5 text-[#1D4ED8]" aria-hidden="true" />
+              <span>AI-Powered Project Brief Workspace</span>
+            </span>
+          )}
+          <h2 className="font-['Afacad_Flux',sans-serif] text-[30px] font-bold leading-[36px] tracking-[-0.4px] text-[#1A1B22] sm:text-[36px] sm:leading-[42px]">
+            {selectedProjectId
+              ? activeProject?.title || 'Project Workspace'
+              : isProjectsRoute
+              ? 'Past Briefs & Projects'
+              : 'Workspace Overview'}
+          </h2>
+          <p className="text-[15px] text-[#444653]">
+            {selectedProjectId
+              ? 'Analyze client notes, review requirements, manage client responses, and export the A4 scoping report.'
+              : 'Access and manage your project briefs, track scope clarity, or start a new scoping workspace.'}
+          </p>
         </div>
 
-        {/* Project switcher */}
-        {projects.length > 0 && (
-          <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-[#EFEBE3] pt-4">
-            <span className="mr-1 text-xs font-semibold text-[#55606E]">Projects:</span>
-            {projects.map((proj) => {
-              const isSelected = proj.id === selectedProjectId;
-              return (
-                <button
-                  key={proj.id}
-                  type="button"
-                  onClick={() => setSelectedProjectId(proj.id)}
-                  className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-                    isSelected
-                      ? 'border-[#087F78] bg-[#E6F2F1] text-[#066963]'
-                      : 'border-[#E4DFD5] bg-[#F5F2EB]/60 text-[#142131] hover:bg-[#EBE6DC]/70'
-                  }`}
-                >
-                  <span className="truncate max-w-[180px]">{proj.title}</span>
-                  <span className="rounded-full bg-white/80 px-1.5 py-0.5 text-[10px] font-bold text-[#55606E]">
-                    {proj._count?.requirements ?? 0}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </section>
+        <button
+          type="button"
+          onClick={() => setShowCreateModal(true)}
+          disabled={Boolean(dbError)}
+          className="inline-flex items-center gap-2 rounded-[8px] bg-[#00288E] px-5 py-2.5 text-[14px] font-semibold text-white shadow-sm transition-colors hover:bg-[#1E40AF] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <Plus className="h-4 w-4" />
+          New Project
+        </button>
+      </div>
 
       <NotificationBanner
         notification={notification}
         onDismiss={() => setNotification(null)}
       />
 
-      {/* Database Unavailable State */}
       {dbError && (
-        <section className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-amber-900">
+        <section className="rounded-[16px] border border-[#D9CBBF] bg-[#FFFDFB] p-5 text-[#92400E] shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="flex items-start gap-3">
-              <Database className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
-              <div className="space-y-1.5">
-                <h3 className="font-display text-base font-bold">
+              <Database className="mt-0.5 h-5 w-5 shrink-0 text-[#B45309]" />
+              <div className="space-y-1">
+                <h3 className="font-['Afacad_Flux',sans-serif] text-[16px] font-bold text-[#1A1B22]">
                   PostgreSQL Database Not Connected
                 </h3>
-                <p className="text-sm text-amber-800">{dbError}</p>
-                <p className="text-xs text-amber-800/90">
-                  Configure <code className="rounded bg-amber-100 px-1.5 py-0.5">DATABASE_URL</code> in{' '}
-                  <code className="rounded bg-amber-100 px-1.5 py-0.5">backend/.env</code>, run{' '}
-                  <code className="rounded bg-amber-100 px-1.5 py-0.5">npm run prisma:deploy</code> in{' '}
-                  <code className="rounded bg-amber-100 px-1.5 py-0.5">backend/</code>, and restart the API server.
-                </p>
+                <p className="text-[13px] text-[#444653]">{dbError}</p>
               </div>
             </div>
-
             <button
               type="button"
-              onClick={() => loadProjects()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              onClick={loadProjects}
+              className="inline-flex items-center gap-1.5 rounded-[8px] border border-[#D9CBBF] bg-[#F4ECE4] px-3 py-1.5 text-xs font-semibold text-[#1A1B22] hover:bg-[#EDE2D6]"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               Retry Connection
@@ -499,30 +577,28 @@ export default function Dashboard() {
         </section>
       )}
 
-      {/* Loading list state */}
-      {loadingList && !dbError && (
-        <div className="flex items-center justify-center rounded-2xl border border-[#E4DFD5] bg-white py-20 text-sm text-[#55606E]">
-          <Loader2 className="mr-2 h-5 w-5 animate-spin text-[#087F78]" />
-          Loading workspace…
+      {loadingList && !dbError && !selectedProjectId && (
+        <div className="flex items-center justify-center rounded-[16px] border border-[#D9CBBF] bg-[#FFFDFB] py-20 text-sm text-[#444653] shadow-sm">
+          <Loader2 className="mr-2 h-5 w-5 animate-spin text-[#00288E]" />
+          Loading projects…
         </div>
       )}
 
-      {/* Empty state when connected but no projects */}
-      {!loadingList && !dbError && projects.length === 0 && (
-        <section className="flex min-h-[340px] flex-col items-center justify-center rounded-2xl border border-dashed border-[#D5CFC2] bg-white px-6 py-14 text-center">
-          <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-[#DCEAE8] bg-[#E6F2F1] text-[#087F78]">
-            <FolderOpen className="h-7 w-7" />
+      {!loadingList && !dbError && projects.length === 0 && !selectedProjectId && (
+        <section className="flex min-h-[320px] flex-col items-center justify-center rounded-[16px] border border-dashed border-[#C8A992] bg-[#FFFDFB] px-6 py-14 text-center shadow-sm">
+          <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-[12px] border border-[#D9CBBF] bg-[#DDE1FF] text-[#00288E]">
+            <FolderOpen className="h-6 w-6" />
           </div>
-          <h3 className="font-display text-xl font-bold text-[#142131]">
-            Your workspace is ready
+          <h3 className="font-['Afacad_Flux',sans-serif] text-[22px] font-bold text-[#1A1B22]">
+            No projects yet
           </h3>
-          <p className="mt-2 max-w-md text-sm leading-relaxed text-[#55606E]">
-            Create your first project to paste raw client requirements, review and edit labelled items, integrate client answers, and export a polished PDF brief.
+          <p className="mt-1.5 max-w-md text-[14px] leading-relaxed text-[#444653]">
+            Create your first project to analyze client notes, review requirements, estimate cost &amp; timeline, and export an A4 PDF report.
           </p>
           <button
             type="button"
             onClick={() => setShowCreateModal(true)}
-            className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[#087F78] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#066963]"
+            className="mt-5 inline-flex items-center gap-2 rounded-[8px] bg-[#00288E] px-5 py-2.5 text-[14px] font-semibold text-white hover:bg-[#1E40AF]"
           >
             <Plus className="h-4 w-4" />
             Create Your First Project
@@ -530,21 +606,304 @@ export default function Dashboard() {
         </section>
       )}
 
-      {/* Active Project Workspace */}
-      {!loadingList && !dbError && selectedProjectId && (
-        <>
+      {/* === OVERVIEW / PROJECTS LIST (Separated from Project Workspace) === */}
+      {!loadingList && !dbError && projects.length > 0 && !selectedProjectId && (
+        <div className="space-y-6">
+          {/* KPI strip on /dashboard Overview — BriefCraft reference card style */}
+          {!isProjectsRoute && (
+            <section
+              aria-label="Workspace overview"
+              className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
+            >
+              <div className="rounded-[16px] border border-[#D9CBBF] bg-[#FFFDFB] p-5 shadow-sm transition-colors hover:border-[#1D4ED8]/50">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 whitespace-nowrap text-[12px] font-semibold uppercase tracking-[0.06em] text-[#444653]">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] bg-[#DDE1FF] text-[#00288E]">
+                      <FolderOpen className="h-3.5 w-3.5" />
+                    </span>
+                    Projects
+                  </span>
+                  <span className="whitespace-nowrap font-['Source_Code_Pro',monospace] text-[11px] font-medium text-[#757684]">
+                    {workspaceStats.activeCount} active · {workspaceStats.draftCount} draft
+                  </span>
+                </div>
+                <p className="mt-3 font-['Afacad_Flux',sans-serif] text-[34px] font-bold leading-none tabular-nums text-[#1A1B22]">
+                  {workspaceStats.totalProjects}
+                </p>
+                <div className="mt-4 flex h-2 w-full overflow-hidden rounded-full bg-[#EDE2D6]">
+                  {workspaceStats.activeCount > 0 && (
+                    <div
+                      className="bg-[#15803D]"
+                      style={{
+                        width: `${(workspaceStats.activeCount / workspaceStats.totalProjects) * 100}%`,
+                      }}
+                    />
+                  )}
+                  {workspaceStats.draftCount > 0 && (
+                    <div
+                      className="bg-[#B45309]"
+                      style={{
+                        width: `${(workspaceStats.draftCount / workspaceStats.totalProjects) * 100}%`,
+                      }}
+                    />
+                  )}
+                  {workspaceStats.archivedCount > 0 && (
+                    <div
+                      className="bg-[#757684]"
+                      style={{
+                        width: `${(workspaceStats.archivedCount / workspaceStats.totalProjects) * 100}%`,
+                      }}
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-[16px] border border-[#D9CBBF] bg-[#FFFDFB] p-5 shadow-sm transition-colors hover:border-[#1D4ED8]/50">
+                <div>
+                  <span className="inline-flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[0.06em] text-[#444653]">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-[8px] bg-[#F3E5DA] text-[#00288E]">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    </span>
+                    Scope Clarity
+                  </span>
+                  <p className="mt-3 font-['Afacad_Flux',sans-serif] text-[34px] font-bold leading-none tabular-nums text-[#00288E]">
+                    {workspaceStats.clarityPct}%
+                  </p>
+                  <p className="mt-1.5 text-[12px] text-[#444653]">
+                    {workspaceStats.confirmedTotal} of {workspaceStats.allReqs} confirmed
+                  </p>
+                </div>
+                <ClarityGauge percent={workspaceStats.clarityPct} />
+              </div>
+
+              <div className="rounded-[16px] border border-[#D9CBBF] bg-[#FFFDFB] p-5 shadow-sm transition-colors hover:border-[#1D4ED8]/50">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[0.06em] text-[#444653]">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-[8px] bg-[#F3E5DA] text-[#B45309]">
+                      <ClipboardList className="h-3.5 w-3.5" />
+                    </span>
+                    Requirement Mix
+                  </span>
+                  <span className="font-['Source_Code_Pro',monospace] text-[11px] font-medium text-[#757684]">
+                    {workspaceStats.allReqs} total
+                  </span>
+                </div>
+                <div className="mt-3.5 flex flex-wrap items-baseline gap-3 text-[12px] font-semibold tabular-nums">
+                  <span className="text-[#166534]">{workspaceStats.confirmedTotal} Confirmed</span>
+                  <span className="text-[#92400E]">{workspaceStats.unclearTotal} Unclear</span>
+                  <span className="text-[#93000A]">{workspaceStats.missingTotal} Missing</span>
+                </div>
+                <div className="mt-4 flex h-2 w-full overflow-hidden rounded-full bg-[#EDE2D6]">
+                  {workspaceStats.allReqs > 0 && (
+                    <>
+                      <div
+                        className="bg-[#15803D]"
+                        style={{
+                          width: `${(workspaceStats.confirmedTotal / workspaceStats.allReqs) * 100}%`,
+                        }}
+                      />
+                      <div
+                        className="bg-[#B45309]"
+                        style={{
+                          width: `${(workspaceStats.unclearTotal / workspaceStats.allReqs) * 100}%`,
+                        }}
+                      />
+                      <div
+                        className="bg-[#BA1A1A]"
+                        style={{
+                          width: `${(workspaceStats.missingTotal / workspaceStats.allReqs) * 100}%`,
+                        }}
+                      />
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-[16px] border border-[#D9CBBF] bg-[#FFFDFB] p-5 shadow-sm transition-colors hover:border-[#1D4ED8]/50">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[0.06em] text-[#444653]">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-[8px] bg-[#DCFCE7] text-[#166534]">
+                      <FileText className="h-3.5 w-3.5" />
+                    </span>
+                    Briefs Ready
+                  </span>
+                  <span className="rounded-full bg-[#DCFCE7] px-2 py-0.5 text-[11px] font-semibold text-[#166534]">
+                    PDF ready
+                  </span>
+                </div>
+                <p className="mt-3 font-['Afacad_Flux',sans-serif] text-[34px] font-bold leading-none tabular-nums text-[#1A1B22]">
+                  {workspaceStats.briefsReady}
+                  <span className="text-[15px] font-medium text-[#757684]">
+                    {' '}
+                    / {workspaceStats.totalProjects}
+                  </span>
+                </p>
+                <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-[#EDE2D6]">
+                  <div
+                    className="h-full bg-[#00288E]"
+                    style={{
+                      width: `${
+                        workspaceStats.totalProjects > 0
+                          ? (workspaceStats.briefsReady / workspaceStats.totalProjects) * 100
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Full-width Searchable Projects Table — BriefCraft Past Briefs reference style */}
+          <section className="overflow-hidden rounded-[16px] border border-[#D9CBBF] bg-[#FFFDFB] shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D9CBBF] bg-[#F4ECE4]/55 px-5 py-3.5">
+              <div className="relative w-full sm:max-w-sm">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#444653]" />
+                <input
+                  type="search"
+                  value={projectSearch}
+                  onChange={(e) => setProjectSearch(e.target.value)}
+                  placeholder="Search projects by title or client…"
+                  aria-label="Search projects"
+                  className="w-full rounded-[8px] border border-[#D9CBBF] bg-[#FFFDFB] py-2 pl-9 pr-3 text-[14px] text-[#1A1B22] placeholder:text-[#757684] focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/20 focus:outline-none"
+                />
+              </div>
+
+              <div className="inline-flex rounded-[8px] border border-[#D9CBBF] bg-[#F4ECE4] p-0.5 text-xs font-semibold">
+                {['ALL', 'ACTIVE', 'DRAFT', 'ARCHIVED'].map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setProjectStatusFilter(st)}
+                    className={`rounded-[6px] px-3 py-1.5 transition-colors ${
+                      projectStatusFilter === st
+                        ? 'bg-[#FFFDFB] text-[#00288E] shadow-xs'
+                        : 'text-[#444653] hover:text-[#1A1B22]'
+                    }`}
+                  >
+                    {st === 'ALL' ? 'All' : st.charAt(0) + st.slice(1).toLowerCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b border-[#D9CBBF] bg-[#F3E5DA]/60 text-[12px] font-semibold text-[#444653]">
+                    <th className="px-5 py-3.5">Project</th>
+                    <th className="px-4 py-3.5">Client</th>
+                    <th className="px-4 py-3.5">Status</th>
+                    <th className="px-4 py-3.5">Requirements</th>
+                    <th className="px-4 py-3.5">Clarity</th>
+                    <th className="px-4 py-3.5">Brief</th>
+                    <th className="px-5 py-3.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5D7C8]">
+                  {filteredProjects.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-5 py-10 text-center text-xs text-[#444653]">
+                        No projects match your search or status filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredProjects.map((proj) => {
+                      const c = proj.requirementCounts?.confirmed ?? 0;
+                      const u = proj.requirementCounts?.unclear ?? 0;
+                      const m = proj.requirementCounts?.missing ?? 0;
+                      const totalReqs = c + u + m;
+                      const pct = totalReqs > 0 ? Math.round((c / totalReqs) * 100) : 0;
+
+                      return (
+                        <tr
+                          key={proj.id}
+                          onClick={() => openProjectWorkspace(proj.id)}
+                          className="cursor-pointer transition-colors hover:bg-[#F4ECE4]/60"
+                        >
+                          <td className={`px-5 font-semibold text-[#1A1B22] ${rowPad}`}>
+                            {proj.title}
+                          </td>
+                          <td className={`px-4 text-xs text-[#444653] ${rowPad}`}>
+                            {proj.clientName || 'Not specified'}
+                          </td>
+                          <td className={`px-4 ${rowPad}`}>
+                            <span
+                              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                                proj.status === 'ACTIVE'
+                                  ? 'border-[#15803D]/25 bg-[#DCFCE7] text-[#166534]'
+                                  : proj.status === 'ARCHIVED'
+                                  ? 'border-[#D9CBBF] bg-[#EDE2D6] text-[#444653]'
+                                  : 'border-[#B45309]/25 bg-[#FEF3C7] text-[#92400E]'
+                              }`}
+                            >
+                              {proj.status}
+                            </span>
+                          </td>
+                          <td className={`px-4 font-['Source_Code_Pro',monospace] text-xs font-medium tabular-nums ${rowPad}`}>
+                            <span className="text-[#166534]">{c}</span>
+                            <span className="mx-1 text-[#C8A992]">/</span>
+                            <span className="text-[#92400E]">{u}</span>
+                            <span className="mx-1 text-[#C8A992]">/</span>
+                            <span className="text-[#93000A]">{m}</span>
+                          </td>
+                          <td className={`px-4 ${rowPad}`}>
+                            <div className="flex items-center gap-2">
+                              <div className="h-1.5 w-16 overflow-hidden rounded-full bg-[#EDE2D6]">
+                                <div className="h-full bg-[#00288E]" style={{ width: `${pct}%` }} />
+                              </div>
+                              <span className="font-['Source_Code_Pro',monospace] text-xs font-semibold tabular-nums text-[#1A1B22]">
+                                {pct}%
+                              </span>
+                            </div>
+                          </td>
+                          <td className={`px-4 text-xs ${rowPad}`}>
+                            {proj.brief ? (
+                              <span className="inline-flex items-center rounded-full bg-[#DDE1FF] px-2.5 py-0.5 font-semibold text-[#242E56]">
+                                v{proj.brief.version}
+                              </span>
+                            ) : (
+                              <span className="text-[#757684]">Drafting</span>
+                            )}
+                          </td>
+                          <td className={`px-5 text-right ${rowPad}`}>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openProjectWorkspace(proj.id);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-[8px] border border-[#D9CBBF] bg-[#F4ECE4] px-3 py-1.5 text-xs font-semibold text-[#1A1B22] transition-colors hover:border-[#00288E] hover:bg-[#DDE1FF] hover:text-[#00288E]"
+                            >
+                              Open
+                              <ArrowRight className="h-3 w-3" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* === DEDICATED PROJECT WORKSPACE === */}
+      {!dbError && selectedProjectId && (
+        <div className="space-y-5">
           {loadingProject && !activeProject ? (
-            <div className="flex items-center justify-center rounded-2xl border border-[#E4DFD5] bg-white py-16 text-sm text-[#55606E]">
+            <div className="flex items-center justify-center rounded-xl border border-[#E5E0D5] bg-white py-20 text-sm text-[#55606E]">
               <Loader2 className="mr-2 h-5 w-5 animate-spin text-[#087F78]" />
-              Loading project…
+              Loading project workspace…
             </div>
           ) : (
             activeProject && (
-              <div className="space-y-6">
-                {/* Project Details & Analysis Input */}
-                <div className="grid gap-6 lg:grid-cols-12">
-                  {/* Project metadata card */}
-                  <section className="rounded-2xl border border-[#E4DFD5] bg-white p-5 lg:col-span-5">
+              <>
+                <div className="grid gap-5 xl:grid-cols-12">
+                  {/* Project metadata */}
+                  <section className="rounded-xl border border-[#E5E0D5] bg-white p-5 shadow-[0_1px_2px_rgba(20,33,49,0.03)] xl:col-span-5">
                     {editingMeta ? (
                       <form onSubmit={handleSaveMeta} className="space-y-3">
                         <h3 className="font-display text-sm font-bold text-[#142131]">
@@ -557,7 +916,7 @@ export default function Dashboard() {
                             setMetaDraft((prev) => ({ ...prev, title: e.target.value }))
                           }
                           placeholder="Project Title"
-                          className="w-full rounded-xl border border-[#D7D1C5] px-3 py-2 text-sm text-[#142131] focus:border-[#087F78] focus:outline-none"
+                          className="w-full rounded-lg border border-[#D7D1C5] px-3 py-2 text-sm text-[#142131] focus:border-[#087F78] focus:outline-none"
                         />
                         <input
                           type="text"
@@ -569,7 +928,7 @@ export default function Dashboard() {
                             }))
                           }
                           placeholder="Client Name (optional)"
-                          className="w-full rounded-xl border border-[#D7D1C5] px-3 py-2 text-sm text-[#142131] focus:border-[#087F78] focus:outline-none"
+                          className="w-full rounded-lg border border-[#D7D1C5] px-3 py-2 text-sm text-[#142131] focus:border-[#087F78] focus:outline-none"
                         />
                         <textarea
                           rows={3}
@@ -581,7 +940,7 @@ export default function Dashboard() {
                             }))
                           }
                           placeholder="Project Description"
-                          className="w-full rounded-xl border border-[#D7D1C5] px-3 py-2 text-sm text-[#142131] focus:border-[#087F78] focus:outline-none"
+                          className="w-full rounded-lg border border-[#D7D1C5] px-3 py-2 text-sm text-[#142131] focus:border-[#087F78] focus:outline-none"
                         />
                         <div className="flex justify-end gap-2">
                           <button
@@ -604,71 +963,107 @@ export default function Dashboard() {
                     ) : (
                       <div className="flex h-full flex-col justify-between gap-4">
                         <div>
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#087F78]">
-                                Active Project
-                              </span>
-                              <h3 className="mt-0.5 font-display text-lg font-bold text-[#142131]">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <h3 className="font-display text-lg font-bold leading-snug text-[#142131]">
                                 {activeProject.title}
                               </h3>
                               {activeProject.clientName && (
-                                <p className="text-xs text-[#55606E]">
+                                <p className="mt-0.5 text-xs font-medium text-[#55606E]">
                                   Client: {activeProject.clientName}
                                 </p>
                               )}
                             </div>
 
-                            <div className="flex items-center gap-1">
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <select
+                                value={activeProject.status}
+                                onChange={(e) => handleStatusChange(e.target.value)}
+                                disabled={updatingStatus}
+                                aria-label="Project status"
+                                className="rounded-lg border border-[#E5E0D5] bg-[#FAF9F6] px-2 py-1 text-[11px] font-semibold text-[#142131] focus:border-[#087F78] focus:outline-none disabled:opacity-60"
+                              >
+                                <option value="DRAFT">DRAFT</option>
+                                <option value="ACTIVE">ACTIVE</option>
+                                <option value="ARCHIVED">ARCHIVED</option>
+                              </select>
                               <button
                                 type="button"
                                 onClick={() => setEditingMeta(true)}
-                                className="rounded-lg border border-[#E4DFD5] px-2.5 py-1 text-xs font-medium text-[#142131] hover:bg-[#F5F2EB]"
+                                className="rounded-lg border border-[#E5E0D5] px-2.5 py-1 text-xs font-medium text-[#142131] hover:bg-[#F5F2EB]"
                               >
                                 Edit
                               </button>
-                              <button
-                                type="button"
-                                onClick={handleDeleteProject}
-                                className="rounded-lg p-1.5 text-[#55606E] hover:bg-rose-50 hover:text-rose-700"
-                                title="Delete project"
-                                aria-label="Delete project"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
+                              {confirmDeleteProject ? (
+                                <div className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1">
+                                  <button
+                                    type="button"
+                                    onClick={handleDeleteProject}
+                                    disabled={deletingProject}
+                                    className="text-[11px] font-semibold text-red-700 hover:underline disabled:opacity-60"
+                                  >
+                                    {deletingProject ? 'Deleting…' : 'Confirm'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteProject(false)}
+                                    disabled={deletingProject}
+                                    className="text-[11px] text-[#55606E] hover:text-[#142131]"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteProject(true)}
+                                  className="rounded-lg p-1.5 text-[#55606E] hover:bg-red-50 hover:text-red-700"
+                                  title="Delete project"
+                                  aria-label="Delete project"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              )}
                             </div>
                           </div>
 
-                          <p className="mt-3 text-sm leading-relaxed text-[#4C5866]">
-                            {activeProject.description ||
-                              'No project description added yet.'}
+                          <p className="mt-3 text-[13px] leading-relaxed text-[#4C5866]">
+                            {activeProject.description || 'No project description added yet.'}
                           </p>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2 border-t border-[#EFEBE3] pt-3 text-center">
-                          <div className="rounded-xl bg-[#E6F2F1] py-2">
-                            <p className="font-display text-lg font-bold text-[#066963]">
-                              {requirements.filter((r) => r.category === 'CONFIRMED').length}
-                            </p>
-                            <p className="text-[10px] font-semibold uppercase text-[#087F78]">
-                              Confirmed
-                            </p>
-                          </div>
-                          <div className="rounded-xl bg-amber-50 py-2">
-                            <p className="font-display text-lg font-bold text-amber-800">
-                              {requirements.filter((r) => r.category === 'UNCLEAR').length}
-                            </p>
-                            <p className="text-[10px] font-semibold uppercase text-amber-700">
-                              Unclear
-                            </p>
-                          </div>
-                          <div className="rounded-xl bg-rose-50 py-2">
-                            <p className="font-display text-lg font-bold text-rose-700">
-                              {requirements.filter((r) => r.category === 'MISSING').length}
-                            </p>
-                            <p className="text-[10px] font-semibold uppercase text-rose-600">
-                              Missing
-                            </p>
+                        <div className="space-y-3 border-t border-[#EFEBE3] pt-3">
+                          <BriefClarityBar
+                            confirmed={activeConfirmed}
+                            unclear={activeUnclear}
+                            missing={activeMissing}
+                            compact
+                          />
+                          <div className="grid grid-cols-3 divide-x divide-[#EFEBE3] rounded-lg border border-[#EFEBE3] bg-[#FAF9F6] py-2 text-center">
+                            <div>
+                              <p className="font-display text-base font-bold tabular-nums text-green-700">
+                                {activeConfirmed}
+                              </p>
+                              <p className="text-[10px] font-semibold uppercase text-[#55606E]">
+                                Confirmed
+                              </p>
+                            </div>
+                            <div>
+                              <p className="font-display text-base font-bold tabular-nums text-amber-700">
+                                {activeUnclear}
+                              </p>
+                              <p className="text-[10px] font-semibold uppercase text-[#55606E]">
+                                Unclear
+                              </p>
+                            </div>
+                            <div>
+                              <p className="font-display text-base font-bold tabular-nums text-red-700">
+                                {activeMissing}
+                              </p>
+                              <p className="text-[10px] font-semibold uppercase text-[#55606E]">
+                                Missing
+                              </p>
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -678,15 +1073,15 @@ export default function Dashboard() {
                   {/* Raw client notes analyzer */}
                   <form
                     onSubmit={handleAnalyze}
-                    className="flex flex-col rounded-2xl border border-[#E4DFD5] bg-white p-5 lg:col-span-7"
+                    className="flex flex-col rounded-xl border border-[#E5E0D5] bg-white p-5 shadow-[0_1px_2px_rgba(20,33,49,0.03)] xl:col-span-7"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div>
                         <h3 className="font-display text-sm font-bold text-[#142131]">
-                          Client Notes &amp; Requirement Analysis
+                          Client Notes &amp; AI Requirement Extraction
                         </h3>
                         <p className="text-xs text-[#55606E]">
-                          Paste client emails or call notes to extract Confirmed, Unclear, and Missing requirements plus suggested questions.
+                          Paste emails or call notes to extract Confirmed, Unclear, and Missing requirements.
                         </p>
                       </div>
 
@@ -695,59 +1090,44 @@ export default function Dashboard() {
                           return (
                             <span
                               title={lastAnalyzer.providerError?.message || 'Fell back to heuristic analyzer'}
-                              className="inline-flex shrink-0 items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800"
+                              className="inline-flex shrink-0 items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800"
                             >
-                              Last run: Heuristic fallback
+                              Heuristic fallback
                             </span>
                           );
                         }
                         if (lastAnalyzer?.analysisSource === 'gemini') {
                           return (
-                            <span className="inline-flex shrink-0 items-center rounded-full border border-[#CBE4E1] bg-[#E6F2F1] px-2.5 py-1 text-[11px] font-semibold text-[#066963]">
-                              Last run: Gemini ({lastAnalyzer.model})
+                            <span className="inline-flex shrink-0 items-center rounded-md border border-[#CBE4E1] bg-[#E6F2F1] px-2 py-0.5 text-[11px] font-semibold text-[#066963]">
+                              Gemini ({lastAnalyzer.model})
                             </span>
                           );
                         }
                         if (lastAnalyzer?.analysisSource === 'openai') {
                           return (
-                            <span className="inline-flex shrink-0 items-center rounded-full border border-[#CBE4E1] bg-[#E6F2F1] px-2.5 py-1 text-[11px] font-semibold text-[#066963]">
-                              Last run: OpenAI ({lastAnalyzer.model})
+                            <span className="inline-flex shrink-0 items-center rounded-md border border-[#CBE4E1] bg-[#E6F2F1] px-2 py-0.5 text-[11px] font-semibold text-[#066963]">
+                              OpenAI ({lastAnalyzer.model})
                             </span>
                           );
                         }
-                        if (aiConfig?.activeProvider === 'gemini') {
+                        if (aiConfig?.activeProvider === 'gemini' || aiConfig?.activeProvider === 'openai') {
                           return (
                             <span
-                              className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                              className={`inline-flex shrink-0 items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
                                 aiConfig.configured
                                   ? 'border-[#CBE4E1] bg-[#E6F2F1] text-[#066963]'
                                   : 'border-amber-200 bg-amber-50 text-amber-800'
                               }`}
                             >
                               {aiConfig.configured
-                                ? `Analyzer: Gemini (${aiConfig.model})`
-                                : 'Analyzer: Gemini (key missing)'}
-                            </span>
-                          );
-                        }
-                        if (aiConfig?.activeProvider === 'openai') {
-                          return (
-                            <span
-                              className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-                                aiConfig.configured
-                                  ? 'border-[#CBE4E1] bg-[#E6F2F1] text-[#066963]'
-                                  : 'border-amber-200 bg-amber-50 text-amber-800'
-                              }`}
-                            >
-                              {aiConfig.configured
-                                ? `Analyzer: OpenAI (${aiConfig.model})`
-                                : 'Analyzer: OpenAI (key missing)'}
+                                ? `${aiConfig.activeProvider === 'gemini' ? 'Gemini' : 'OpenAI'} (${aiConfig.model})`
+                                : 'API key missing'}
                             </span>
                           );
                         }
                         return (
-                          <span className="inline-flex shrink-0 items-center rounded-full border border-[#E4DFD5] bg-[#F5F2EB] px-2.5 py-1 text-[11px] font-semibold text-[#55606E]">
-                            Analyzer: Heuristic
+                          <span className="inline-flex shrink-0 items-center rounded-md border border-[#E5E0D5] bg-[#FAF9F6] px-2 py-0.5 text-[11px] font-semibold text-[#55606E]">
+                            Basic mode
                           </span>
                         );
                       })()}
@@ -758,29 +1138,36 @@ export default function Dashboard() {
                       value={rawNotes}
                       onChange={(e) => setRawNotes(e.target.value)}
                       placeholder="e.g., We need a client portal to track deliverables. It should look modern and fast. Clients must upload feedback files. Maybe add Slack notifications later."
-                      className="mt-3 w-full flex-1 rounded-xl border border-[#D7D1C5] bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-[#142131] placeholder:text-[#8A94A0] focus:border-[#087F78] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
+                      className="mt-3 w-full flex-1 rounded-lg border border-[#D7D1C5] bg-[#FAF9F6] px-3.5 py-2.5 text-[13px] leading-relaxed text-[#142131] placeholder:text-[#8A94A0] focus:border-[#087F78] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#087F78]/20"
                     />
 
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                      <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#55606E]">
-                        <input
-                          type="checkbox"
-                          checked={replaceExisting}
-                          onChange={(e) => setReplaceExisting(e.target.checked)}
-                          className="h-3.5 w-3.5 rounded border-[#D7D1C5] text-[#087F78] focus:ring-[#087F78]"
-                        />
-                        Replace existing requirements &amp; questions
-                      </label>
+                      <div className="space-y-1">
+                        <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#55606E]">
+                          <input
+                            type="checkbox"
+                            checked={replaceExisting}
+                            onChange={(e) => setReplaceExisting(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded border-[#D7D1C5] text-[#087F78] focus:ring-[#087F78]"
+                          />
+                          Replace existing requirements &amp; questions
+                        </label>
+                        {replaceExisting && (requirements.length > 0 || questions.length > 0) && (
+                          <p className="text-[11px] font-medium text-amber-800">
+                            Warning: replaces {requirements.length} requirement(s) and {questions.length} question(s).
+                          </p>
+                        )}
+                      </div>
 
                       <button
                         type="submit"
                         disabled={analyzing}
-                        className="inline-flex items-center gap-2 rounded-xl bg-[#087F78] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#066963] disabled:opacity-60"
+                        className="inline-flex items-center gap-2 rounded-lg bg-[#142131] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#087F78] disabled:opacity-60"
                       >
                         {analyzing ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
-                          <Sparkles className="h-4 w-4" />
+                          <Sparkles className="h-3.5 w-3.5" />
                         )}
                         {analyzing ? 'Analyzing…' : 'Analyze Requirements'}
                       </button>
@@ -788,8 +1175,8 @@ export default function Dashboard() {
                   </form>
                 </div>
 
-                {/* Workspace Section Tabs */}
-                <div className="flex flex-wrap gap-2 border-b border-[#E4DFD5] pb-2">
+                {/* Underline workspace tabs */}
+                <div className="flex flex-wrap gap-1 border-b border-[#E5E0D5]">
                   {TABS.map((tab) => {
                     const Icon = tab.icon;
                     const isActive = activeTab === tab.id;
@@ -798,7 +1185,7 @@ export default function Dashboard() {
                         ? requirements.length
                         : tab.id === 'responses'
                         ? questions.length
-                        : activeProject.brief
+                        : tab.id === 'brief' && activeProject.brief
                         ? `v${activeProject.brief.version}`
                         : null;
 
@@ -807,27 +1194,29 @@ export default function Dashboard() {
                         key={tab.id}
                         type="button"
                         onClick={() => setActiveTab(tab.id)}
-                        className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-colors ${
+                        className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-[13px] font-semibold transition-colors ${
                           isActive
-                            ? 'bg-[#142131] text-white shadow-sm'
-                            : 'bg-white text-[#55606E] ring-1 ring-[#E4DFD5] hover:bg-[#F5F2EB] hover:text-[#142131]'
+                            ? 'border-[#087F78] text-[#142131]'
+                            : 'border-transparent text-[#55606E] hover:border-[#CFC8BA] hover:text-[#142131]'
                         }`}
                       >
-                        <Icon className="h-4 w-4" />
+                        <Icon
+                          className={`h-4 w-4 ${isActive ? 'text-[#087F78]' : 'text-[#7B8490]'}`}
+                        />
                         {tab.label}
                         {badgeCount !== null && (
                           <span
-                            className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                            className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold ${
                               isActive
-                                ? 'bg-white/20 text-white'
-                                : 'bg-[#F5F2EB] text-[#142131]'
+                                ? 'bg-[#E6F2F1] text-[#066963]'
+                                : 'bg-[#ECE7DD] text-[#55606E]'
                             }`}
                           >
                             {badgeCount}
                           </span>
                         )}
                         {tab.id === 'responses' && pendingSuggestionsCount > 0 && (
-                          <span className="rounded-full bg-[#087F78] px-2 py-0.5 text-[10px] font-bold text-white">
+                          <span className="rounded-md bg-[#087F78] px-1.5 py-0.5 text-[10px] font-bold text-white">
                             {pendingSuggestionsCount} pending
                           </span>
                         )}
@@ -836,8 +1225,7 @@ export default function Dashboard() {
                   })}
                 </div>
 
-                {/* Active Tab Content */}
-                <div>
+                <div className="animate-fade-up">
                   {activeTab === 'requirements' && (
                     <RequirementsSection
                       requirements={requirements}
@@ -862,7 +1250,9 @@ export default function Dashboard() {
 
                   {activeTab === 'estimates' && (
                     <EstimatorsSection project={activeProject} />
-                  )}\n\n                  {activeTab === 'brief' && (
+                  )}
+
+                  {activeTab === 'brief' && (
                     <FinalBriefSection
                       project={activeProject}
                       brief={activeProject.brief}
@@ -874,10 +1264,10 @@ export default function Dashboard() {
                     />
                   )}
                 </div>
-              </div>
+              </>
             )
           )}
-        </>
+        </div>
       )}
 
       <CreateProjectModal

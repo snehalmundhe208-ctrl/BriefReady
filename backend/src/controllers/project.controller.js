@@ -41,6 +41,18 @@ export async function createProject(req, res, next) {
   }
 }
 
+export async function createProjectFromAnalysis(req, res, next) {
+  try {
+    const project = await projectService.createProjectFromAnalysis(req.validatedBody);
+    res.status(201).json({
+      success: true,
+      data: project,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
 export async function updateProject(req, res, next) {
   try {
     const project = await projectService.updateProject(req.params.id, req.validatedBody);

@@ -1,17 +1,20 @@
 import PDFDocument from 'pdfkit';
 
 const COLORS = {
-  navy: '#142131',
+  ink: '#142131',
+  body: '#334155',
+  muted: '#64748B',
   teal: '#087F78',
-  tealSoft: '#E6F2F1',
-  ivory: '#F5F2EB',
-  border: '#DFD9CC',
-  muted: '#55606E',
-  lightText: '#7B8490',
-  amberBg: '#FEF7E6',
-  amberText: '#9A5B00',
-  roseBg: '#FCEEEF',
-  roseText: '#A12636',
+  tealTint: '#F0F8F7',
+  paperTint: '#F8F7F4',
+  rule: '#CBD5E1',
+  lightRule: '#E2E8F0',
+  amberText: '#92400E',
+  amberBg: '#FFFBEB',
+  redText: '#991B1B',
+  redBg: '#FEF2F2',
+  greenText: '#166534',
+  greenBg: '#F0FDF4',
   white: '#FFFFFF',
 };
 
@@ -21,7 +24,7 @@ export function sanitizePdfFilename(title) {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 60);
-  return `${slug || 'project-brief'}-brief.pdf`;
+  return `${slug || 'project-brief'}-report.pdf`;
 }
 
 function formatDate(value) {
@@ -32,25 +35,30 @@ function formatDate(value) {
       day: 'numeric',
     });
   } catch {
-    return 'N/A';
+    return 'Not available';
   }
 }
 
+function formatInr(amount) {
+  const num = Number(amount || 0);
+  return `INR ${num.toLocaleString('en-IN')}`;
+}
+
 /**
- * Generates a real, multi-page, shareable PDF document from the latest saved
- * ProjectBrief snapshot using PDFKit and streams it to the provided writable stream.
+ * Generates a print-friendly A4 Project Scoping Report from real database
+ * records (Project, ProjectBrief, CostEstimate, TimeEstimate).
  */
-export function generateBriefPdfBuffer({ project, brief }) {
+export function generateBriefPdfBuffer({ project = {}, brief = {}, estimates = {} }) {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({
       size: 'A4',
-      margins: { top: 52, bottom: 58, left: 48, right: 48 },
+      margins: { top: 52, bottom: 56, left: 50, right: 50 },
       bufferPages: true,
       info: {
-        Title: `${brief.title} — BriefReady Project Brief`,
+        Title: `${brief.title || 'Project'} — BriefReady Report`,
         Author: 'BriefReady',
-        Subject: 'Structured Project Brief',
-        Creator: 'BriefReady PDF Export',
+        Subject: 'Project Scoping & Requirements Report',
+        Creator: 'BriefReady Report Engine',
       },
     });
 
@@ -60,8 +68,8 @@ export function generateBriefPdfBuffer({ project, brief }) {
     doc.on('error', reject);
 
     const pageWidth = doc.page.width;
-    const contentWidth = pageWidth - doc.page.margins.left - doc.page.margins.right;
     const leftX = doc.page.margins.left;
+    const contentWidth = pageWidth - doc.page.margins.left - doc.page.margins.right;
     const bottomLimit = doc.page.height - doc.page.margins.bottom;
 
     const ensureSpace = (neededHeight) => {
@@ -71,463 +79,733 @@ export function generateBriefPdfBuffer({ project, brief }) {
       }
     };
 
-    const drawSectionHeader = (indexLabel, title, count) => {
-      ensureSpace(46);
-      doc.moveDown(0.5);
+    const drawSectionHeading = (numLabel, title, rightMeta = '') => {
+      ensureSpace(42);
+      doc.moveDown(0.6);
       const y = doc.y;
 
       doc
         .font('Helvetica-Bold')
-        .fontSize(8)
+        .fontSize(8.5)
         .fillColor(COLORS.teal)
-        .text(indexLabel.toUpperCase(), leftX, y, { continued: false });
+        .text(numLabel, leftX, y, { continued: true })
+        .fillColor(COLORS.ink)
+        .fontSize(12.5)
+        .text(`  ${title}`, { continued: false });
 
-      const titleY = y + 12;
-      doc
-        .font('Helvetica-Bold')
-        .fontSize(14)
-        .fillColor(COLORS.navy)
-        .text(title, leftX, titleY, { continued: false });
-
-      if (typeof count === 'number') {
-        const badgeText = `${count} ${count === 1 ? 'item' : 'items'}`;
-        doc.font('Helvetica').fontSize(9).fillColor(COLORS.muted);
-        const badgeWidth = doc.widthOfString(badgeText) + 14;
-        const badgeX = leftX + contentWidth - badgeWidth;
+      if (rightMeta) {
         doc
-          .roundedRect(badgeX, titleY + 1, badgeWidth, 16, 8)
-          .fillAndStroke(COLORS.ivory, COLORS.border);
-        doc
-          .fillColor(COLORS.navy)
-          .text(badgeText, badgeX, titleY + 4.5, { width: badgeWidth, align: 'center' });
+          .font('Helvetica')
+          .fontSize(8.5)
+          .fillColor(COLORS.muted)
+          .text(rightMeta, leftX, y + 3, {
+            width: contentWidth,
+            align: 'right',
+          });
       }
 
-      const ruleY = titleY + 22;
+      const ruleY = y + 18;
       doc
         .moveTo(leftX, ruleY)
         .lineTo(leftX + contentWidth, ruleY)
-        .lineWidth(1)
-        .strokeColor(COLORS.border)
+        .lineWidth(0.75)
+        .strokeColor(COLORS.rule)
         .stroke();
 
-      doc.y = ruleY + 12;
+      doc.y = ruleY + 10;
     };
 
-    // === COVER HEADER BANNER (Page 1) ===
-    doc.rect(0, 0, pageWidth, 88).fill(COLORS.navy);
-    doc.rect(0, 88, pageWidth, 4).fill(COLORS.teal);
+    const drawSubheading = (title, badgeText, badgeColor, badgeBg) => {
+      ensureSpace(26);
+      const y = doc.y;
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(10)
+        .fillColor(COLORS.ink)
+        .text(title, leftX, y);
 
-    // BriefReady logo mark
-    doc.roundedRect(leftX, 26, 30, 30, 6).fill(COLORS.teal);
-    doc.roundedRect(leftX + 7, 32, 16, 18, 2).fill(COLORS.white);
-    doc.rect(leftX + 10, 38, 10, 2).fill(COLORS.navy);
-    doc.rect(leftX + 10, 42, 7, 2).fill(COLORS.teal);
+      if (badgeText) {
+        doc.font('Helvetica-Bold').fontSize(7.5);
+        const bw = doc.widthOfString(badgeText) + 12;
+        const bx = leftX + contentWidth - bw;
+        doc.roundedRect(bx, y - 1, bw, 14, 3).fill(badgeBg);
+        doc.fillColor(badgeColor).text(badgeText, bx, y + 2.5, {
+          width: bw,
+          align: 'center',
+        });
+      }
+      doc.y = y + 18;
+    };
+
+    // === PRINT-FRIENDLY EDITORIAL LETTERHEAD (White paper + restrained teal rule) ===
+    const topY = doc.page.margins.top;
+
+    // Small geometric BriefReady mark
+    doc.roundedRect(leftX, topY, 22, 22, 4).fill(COLORS.ink);
+    doc.rect(leftX + 5, topY + 6, 12, 2).fill(COLORS.white);
+    doc.rect(leftX + 5, topY + 10, 9, 2).fill('#2DD4BF');
+    doc.rect(leftX + 5, topY + 14, 6, 2).fill(COLORS.white);
 
     doc
       .font('Helvetica-Bold')
-      .fontSize(18)
-      .fillColor(COLORS.white)
-      .text('Brief', leftX + 38, 30, { continued: true })
-      .fillColor('#7FD3CD')
+      .fontSize(13)
+      .fillColor(COLORS.ink)
+      .text('Brief', leftX + 29, topY + 3, { continued: true })
+      .fillColor(COLORS.teal)
       .text('Ready');
 
     doc
       .font('Helvetica')
-      .fontSize(8.5)
-      .fillColor('#CBD5E1')
-      .text('STRUCTURED PROJECT BRIEF', leftX + 38, 50);
-
-    doc
-      .font('Helvetica-Bold')
-      .fontSize(9)
-      .fillColor('#CBD5E1')
-      .text(`VERSION ${brief.version}`, leftX, 34, {
-        width: contentWidth,
-        align: 'right',
-      });
-    doc
-      .font('Helvetica')
-      .fontSize(8.5)
-      .fillColor('#94A3B8')
-      .text(formatDate(brief.generatedFromSnapshotAt || brief.updatedAt), leftX, 49, {
+      .fontSize(8)
+      .fillColor(COLORS.muted)
+      .text('PROJECT SCOPING & REQUIREMENT REPORT', leftX, topY + 5, {
         width: contentWidth,
         align: 'right',
       });
 
-    doc.y = 114;
+    doc
+      .moveTo(leftX, topY + 30)
+      .lineTo(leftX + contentWidth, topY + 30)
+      .lineWidth(1.5)
+      .strokeColor(COLORS.teal)
+      .stroke();
 
-    // === PROJECT TITLE & METADATA CARD ===
+    doc.y = topY + 42;
+
+    // Report Title
     doc
       .font('Helvetica-Bold')
-      .fontSize(22)
-      .fillColor(COLORS.navy)
-      .text(brief.title, leftX, doc.y, { width: contentWidth });
+      .fontSize(20)
+      .fillColor(COLORS.ink)
+      .text(brief.title || project.title || 'Untitled Project Brief', leftX, doc.y, {
+        width: contentWidth,
+      });
 
     doc.moveDown(0.5);
 
+    // Clean 4-column metadata table
     const metaY = doc.y;
-    const metaBoxHeight = 46;
+    const metaH = 40;
     doc
-      .roundedRect(leftX, metaY, contentWidth, metaBoxHeight, 8)
-      .fillAndStroke(COLORS.ivory, COLORS.border);
+      .rect(leftX, metaY, contentWidth, metaH)
+      .fillAndStroke(COLORS.paperTint, COLORS.lightRule);
 
-    const colW = contentWidth / 3;
-    const metaItems = [
+    const colW = contentWidth / 4;
+    const reportDate = formatDate(brief.generatedFromSnapshotAt || brief.updatedAt || new Date());
+    const metaCols = [
       { label: 'CLIENT', value: project.clientName || 'Not specified' },
       { label: 'PROJECT STATUS', value: project.status || 'DRAFT' },
-      { label: 'LAST UPDATED', value: formatDate(brief.updatedAt) },
+      { label: 'REPORT DATE', value: reportDate },
+      { label: 'VERSION', value: `v${brief.version || 1}` },
     ];
 
-    metaItems.forEach((item, idx) => {
-      const cx = leftX + idx * colW + 14;
+    metaCols.forEach((col, i) => {
+      const cx = leftX + i * colW;
+      if (i > 0) {
+        doc
+          .moveTo(cx, metaY + 6)
+          .lineTo(cx, metaY + metaH - 6)
+          .lineWidth(0.5)
+          .strokeColor(COLORS.lightRule)
+          .stroke();
+      }
       doc
         .font('Helvetica-Bold')
-        .fontSize(7)
-        .fillColor(COLORS.lightText)
-        .text(item.label, cx, metaY + 11, { width: colW - 24 });
+        .fontSize(6.8)
+        .fillColor(COLORS.muted)
+        .text(col.label, cx + 10, metaY + 8, { width: colW - 18 });
       doc
         .font('Helvetica-Bold')
-        .fontSize(10)
-        .fillColor(COLORS.navy)
-        .text(item.value, cx, metaY + 23, { width: colW - 24, ellipsis: true });
+        .fontSize(9)
+        .fillColor(COLORS.ink)
+        .text(col.value, cx + 10, metaY + 20, { width: colW - 18, ellipsis: true });
     });
 
-    doc.y = metaY + metaBoxHeight + 18;
+    doc.y = metaY + metaH + 14;
 
-    // === PROJECT DESCRIPTION ===
-    doc
-      .font('Helvetica-Bold')
-      .fontSize(10)
-      .fillColor(COLORS.navy)
-      .text('Project Overview', leftX, doc.y);
-    doc.moveDown(0.35);
+    const confirmed = Array.isArray(brief.confirmedRequirements) ? brief.confirmedRequirements : [];
+    const deliverables = Array.isArray(brief.deliverables) ? brief.deliverables : [];
+    const unresolved = Array.isArray(brief.unresolvedRequirements) ? brief.unresolvedRequirements : [];
+    const unclear = unresolved.filter((r) => r.category === 'UNCLEAR');
+    const missing = unresolved.filter((r) => r.category === 'MISSING');
+    const questions = Array.isArray(brief.clientQuestions) ? brief.clientQuestions : [];
+    const answeredCount = questions.filter((q) => q.response?.responseText).length;
+
+    // === 01. EXECUTIVE SUMMARY ===
+    drawSectionHeading('01', 'Executive Summary');
+
+    const overviewText =
+      (project.description && project.description.trim()) ||
+      (brief.description && brief.description.trim()) ||
+      'No project overview was provided. Scope below is compiled directly from captured client requirements.';
+
     doc
       .font('Helvetica')
-      .fontSize(10)
-      .fillColor('#334155')
-      .text(brief.description || 'No project description provided.', leftX, doc.y, {
-        width: contentWidth,
-        lineGap: 3,
-      });
+      .fontSize(9.8)
+      .fillColor(COLORS.body)
+      .text(overviewText, leftX, doc.y, { width: contentWidth, lineGap: 3 });
 
-    doc.moveDown(1);
+    doc.moveDown(0.7);
 
-    const confirmed = Array.isArray(brief.confirmedRequirements)
-      ? brief.confirmedRequirements
-      : [];
-    const deliverables = Array.isArray(brief.deliverables) ? brief.deliverables : [];
-    const unresolved = Array.isArray(brief.unresolvedRequirements)
-      ? brief.unresolvedRequirements
-      : [];
-    const questions = Array.isArray(brief.clientQuestions)
-      ? brief.clientQuestions
-      : [];
-
-    // === SUMMARY STRIP ===
-    ensureSpace(58);
+    // Compact summary metrics table
+    ensureSpace(44);
     const sumY = doc.y;
-    const sumW = (contentWidth - 24) / 4;
-    const summaryMetrics = [
-      { label: 'Confirmed', value: String(confirmed.length), color: COLORS.teal },
-      { label: 'Deliverables', value: String(deliverables.length), color: COLORS.navy },
-      { label: 'Unresolved', value: String(unresolved.length), color: COLORS.amberText },
-      {
-        label: 'Questions Answered',
-        value: `${questions.filter((q) => q.response?.responseText).length}/${questions.length}`,
-        color: COLORS.navy,
-      },
+    const sumW = contentWidth / 5;
+    const sumCells = [
+      { label: 'Confirmed', value: String(confirmed.length), color: COLORS.greenText },
+      { label: 'Unclear', value: String(unclear.length), color: COLORS.amberText },
+      { label: 'Missing', value: String(missing.length), color: COLORS.redText },
+      { label: 'Deliverables', value: String(deliverables.length), color: COLORS.teal },
+      { label: 'Q&A Answered', value: `${answeredCount}/${questions.length}`, color: COLORS.ink },
     ];
-
-    summaryMetrics.forEach((metric, idx) => {
-      const sx = leftX + idx * (sumW + 8);
-      doc
-        .roundedRect(sx, sumY, sumW, 46, 6)
-        .fillAndStroke(COLORS.white, COLORS.border);
+    doc.rect(leftX, sumY, contentWidth, 38).fillAndStroke(COLORS.white, COLORS.lightRule);
+    sumCells.forEach((cell, i) => {
+      const sx = leftX + i * sumW;
+      if (i > 0) {
+        doc
+          .moveTo(sx, sumY + 6)
+          .lineTo(sx, sumY + 32)
+          .lineWidth(0.5)
+          .strokeColor(COLORS.lightRule)
+          .stroke();
+      }
       doc
         .font('Helvetica-Bold')
-        .fontSize(15)
-        .fillColor(metric.color)
-        .text(metric.value, sx + 10, sumY + 9, { width: sumW - 20 });
+        .fontSize(12)
+        .fillColor(cell.color)
+        .text(cell.value, sx + 10, sumY + 7, { width: sumW - 16 });
       doc
         .font('Helvetica')
-        .fontSize(8)
+        .fontSize(7.5)
         .fillColor(COLORS.muted)
-        .text(metric.label, sx + 10, sumY + 29, { width: sumW - 20 });
+        .text(cell.label, sx + 10, sumY + 23, { width: sumW - 16 });
     });
+    doc.y = sumY + 48;
 
-    doc.y = sumY + 62;
+    // === 02. PROJECT SCOPE & CONFIRMED REQUIREMENTS ===
+    drawSectionHeading(
+      '02',
+      'Project Scope & Confirmed Requirements',
+      `${confirmed.length} confirmed · ${deliverables.length} deliverables`
+    );
 
-    // === SECTION 1: CONFIRMED REQUIREMENTS ===
-    drawSectionHeader('Section 01', 'Confirmed Requirements', confirmed.length);
+    if (deliverables.length > 0) {
+      drawSubheading('Planned Deliverables', `${deliverables.length} items`, COLORS.teal, COLORS.tealTint);
+      deliverables.forEach((deliv, idx) => {
+        const title = typeof deliv === 'string' ? deliv : deliv.title;
+        ensureSpace(20);
+        const dy = doc.y;
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(9)
+          .fillColor(COLORS.teal)
+          .text(`${idx + 1}.`, leftX + 4, dy, { width: 18 });
+        doc
+          .font('Helvetica')
+          .fontSize(9.5)
+          .fillColor(COLORS.ink)
+          .text(title, leftX + 22, dy, { width: contentWidth - 24, lineGap: 2 });
+        doc.moveDown(0.25);
+      });
+      doc.moveDown(0.4);
+    }
+
+    drawSubheading(
+      'Confirmed Requirements',
+      `${confirmed.length} items`,
+      COLORS.greenText,
+      COLORS.greenBg
+    );
 
     if (confirmed.length === 0) {
       doc
         .font('Helvetica-Oblique')
-        .fontSize(9.5)
+        .fontSize(9)
         .fillColor(COLORS.muted)
-        .text('No confirmed requirements have been recorded yet.', leftX, doc.y);
-      doc.moveDown(0.8);
+        .text('No requirements have been marked Confirmed yet.', leftX, doc.y);
+      doc.moveDown(0.6);
     } else {
       confirmed.forEach((req, idx) => {
-        doc.font('Helvetica').fontSize(10);
+        doc.font('Helvetica').fontSize(9.5);
         const textH = doc.heightOfString(req.text || '', {
-          width: contentWidth - 40,
+          width: contentWidth - 36,
           lineGap: 2,
         });
-        const quoteText = req.originalQuote ? `Original quote: "${req.originalQuote}"` : null;
-        doc.font('Helvetica-Oblique').fontSize(8.5);
+        const quoteText = req.originalQuote ? `Client quote: "${req.originalQuote}"` : null;
+        doc.font('Helvetica-Oblique').fontSize(8.2);
         const quoteH = quoteText
-          ? doc.heightOfString(quoteText, { width: contentWidth - 40, lineGap: 1.5 }) + 5
+          ? doc.heightOfString(quoteText, { width: contentWidth - 36, lineGap: 1.5 }) + 4
           : 0;
-        const cardH = Math.max(38, textH + quoteH + 22);
+        const rowH = textH + quoteH + 14;
 
-        ensureSpace(cardH + 8);
-        const cy = doc.y;
+        ensureSpace(rowH + 4);
+        const ry = doc.y;
 
         doc
-          .roundedRect(leftX, cy, contentWidth, cardH, 6)
-          .fillAndStroke(COLORS.white, COLORS.border);
-        // Teal left accent bar
-        doc.rect(leftX, cy, 4, cardH).fill(COLORS.teal);
+          .moveTo(leftX, ry + rowH)
+          .lineTo(leftX + contentWidth, ry + rowH)
+          .lineWidth(0.5)
+          .strokeColor(COLORS.lightRule)
+          .stroke();
 
         doc
           .font('Helvetica-Bold')
           .fontSize(9)
           .fillColor(COLORS.teal)
-          .text(`${idx + 1}.`, leftX + 12, cy + 10, { width: 18 });
+          .text(`${idx + 1}.`, leftX + 4, ry + 6, { width: 20 });
 
         doc
           .font('Helvetica')
-          .fontSize(10)
-          .fillColor(COLORS.navy)
-          .text(req.text || '', leftX + 28, cy + 10, {
-            width: contentWidth - 40,
+          .fontSize(9.5)
+          .fillColor(COLORS.ink)
+          .text(req.text || '', leftX + 26, ry + 6, {
+            width: contentWidth - 32,
             lineGap: 2,
           });
 
         if (quoteText) {
           doc
             .font('Helvetica-Oblique')
-            .fontSize(8.5)
-            .fillColor(COLORS.lightText)
-            .text(quoteText, leftX + 28, cy + 14 + textH, {
-              width: contentWidth - 40,
+            .fontSize(8.2)
+            .fillColor(COLORS.muted)
+            .text(quoteText, leftX + 26, ry + 9 + textH, {
+              width: contentWidth - 32,
               lineGap: 1.5,
             });
         }
 
-        doc.y = cy + cardH + 8;
+        doc.y = ry + rowH + 2;
       });
+      doc.moveDown(0.5);
     }
 
-    // === SECTION 2: DELIVERABLES ===
-    drawSectionHeader('Section 02', 'Deliverables', deliverables.length);
+    // === 03. UNCLEAR & MISSING REQUIREMENTS (SEPARATED) ===
+    drawSectionHeading(
+      '03',
+      'Unclear & Missing Requirements',
+      `${unclear.length} unclear · ${missing.length} missing`
+    );
 
-    if (deliverables.length === 0) {
+    drawSubheading(
+      '3A. Unclear Requirements (Needs Clarification)',
+      `${unclear.length} items`,
+      COLORS.amberText,
+      COLORS.amberBg
+    );
+
+    if (unclear.length === 0) {
       doc
         .font('Helvetica-Oblique')
-        .fontSize(9.5)
+        .fontSize(9)
         .fillColor(COLORS.muted)
-        .text('Deliverables will appear once confirmed requirements are added.', leftX, doc.y);
-      doc.moveDown(0.8);
+        .text('No unclear requirements remaining.', leftX, doc.y);
+      doc.moveDown(0.6);
     } else {
-      deliverables.forEach((deliv, idx) => {
-        const title = typeof deliv === 'string' ? deliv : deliv.title;
-        ensureSpace(26);
-        const dy = doc.y;
+      unclear.forEach((req, idx) => {
+        doc.font('Helvetica').fontSize(9.3);
+        const textH = doc.heightOfString(req.text || '', {
+          width: contentWidth - 30,
+          lineGap: 2,
+        });
+        const quoteText = req.originalQuote ? `Client quote: "${req.originalQuote}"` : null;
+        doc.font('Helvetica-Oblique').fontSize(8);
+        const quoteH = quoteText
+          ? doc.heightOfString(quoteText, { width: contentWidth - 30, lineGap: 1.5 }) + 4
+          : 0;
+        const rowH = textH + quoteH + 12;
 
-        doc
-          .roundedRect(leftX, dy + 3, 14, 14, 3)
-          .fill(COLORS.tealSoft);
+        ensureSpace(rowH + 4);
+        const ry = doc.y;
+        doc.rect(leftX, ry, 2.5, rowH - 2).fill('#D97706');
+
         doc
           .font('Helvetica-Bold')
-          .fontSize(8)
-          .fillColor(COLORS.teal)
-          .text(`${idx + 1}`, leftX, dy + 6, { width: 14, align: 'center' });
+          .fontSize(8.5)
+          .fillColor(COLORS.amberText)
+          .text(`${idx + 1}.`, leftX + 8, ry + 4, { width: 18 });
 
         doc
-          .font('Helvetica-Bold')
-          .fontSize(10)
-          .fillColor(COLORS.navy)
-          .text(title, leftX + 22, dy + 4, { width: contentWidth - 28 });
+          .font('Helvetica')
+          .fontSize(9.3)
+          .fillColor(COLORS.ink)
+          .text(req.text || '', leftX + 26, ry + 4, {
+            width: contentWidth - 30,
+            lineGap: 2,
+          });
 
-        doc.y = Math.max(doc.y, dy + 22) + 4;
+        if (quoteText) {
+          doc
+            .font('Helvetica-Oblique')
+            .fontSize(8)
+            .fillColor(COLORS.muted)
+            .text(quoteText, leftX + 26, ry + 7 + textH, {
+              width: contentWidth - 30,
+              lineGap: 1.5,
+            });
+        }
+        doc.y = ry + rowH + 4;
       });
       doc.moveDown(0.4);
     }
 
-    // === SECTION 3: UNRESOLVED REQUIREMENTS ===
-    drawSectionHeader(
-      'Section 03',
-      'Unresolved Requirements (Unclear & Missing)',
-      unresolved.length
+    drawSubheading(
+      '3B. Missing Information (Not Provided)',
+      `${missing.length} items`,
+      COLORS.redText,
+      COLORS.redBg
     );
 
-    if (unresolved.length === 0) {
+    if (missing.length === 0) {
       doc
         .font('Helvetica-Oblique')
-        .fontSize(9.5)
-        .fillColor(COLORS.teal)
-        .text('All identified requirements are currently resolved and confirmed.', leftX, doc.y);
-      doc.moveDown(0.8);
+        .fontSize(9)
+        .fillColor(COLORS.muted)
+        .text('No missing project details identified.', leftX, doc.y);
+      doc.moveDown(0.6);
     } else {
-      unresolved.forEach((req) => {
-        const isMissing = req.category === 'MISSING';
-        const pillBg = isMissing ? COLORS.roseBg : COLORS.amberBg;
-        const pillText = isMissing ? COLORS.roseText : COLORS.amberText;
-
-        doc.font('Helvetica').fontSize(9.8);
+      missing.forEach((req, idx) => {
+        doc.font('Helvetica').fontSize(9.3);
         const textH = doc.heightOfString(req.text || '', {
-          width: contentWidth - 96,
+          width: contentWidth - 30,
           lineGap: 2,
         });
-        const quoteText = req.originalQuote ? `Original quote: "${req.originalQuote}"` : null;
-        doc.font('Helvetica-Oblique').fontSize(8.3);
-        const quoteH = quoteText
-          ? doc.heightOfString(quoteText, { width: contentWidth - 96, lineGap: 1.5 }) + 4
-          : 0;
-        const cardH = Math.max(36, textH + quoteH + 20);
+        const rowH = textH + 10;
 
-        ensureSpace(cardH + 8);
-        const cy = doc.y;
+        ensureSpace(rowH + 4);
+        const ry = doc.y;
+        doc.rect(leftX, ry, 2.5, rowH - 2).fill('#DC2626');
 
-        doc
-          .roundedRect(leftX, cy, contentWidth, cardH, 6)
-          .fillAndStroke(COLORS.white, COLORS.border);
-
-        doc
-          .roundedRect(leftX + 10, cy + 10, 62, 16, 4)
-          .fill(pillBg);
         doc
           .font('Helvetica-Bold')
-          .fontSize(7.2)
-          .fillColor(pillText)
-          .text(req.category, leftX + 10, cy + 14.5, { width: 62, align: 'center' });
+          .fontSize(8.5)
+          .fillColor(COLORS.redText)
+          .text(`${idx + 1}.`, leftX + 8, ry + 4, { width: 18 });
 
         doc
           .font('Helvetica')
-          .fontSize(9.8)
-          .fillColor(COLORS.navy)
-          .text(req.text || '', leftX + 82, cy + 10, {
-            width: contentWidth - 94,
+          .fontSize(9.3)
+          .fillColor(COLORS.ink)
+          .text(req.text || '', leftX + 26, ry + 4, {
+            width: contentWidth - 30,
             lineGap: 2,
           });
 
-        if (quoteText) {
-          doc
-            .font('Helvetica-Oblique')
-            .fontSize(8.3)
-            .fillColor(COLORS.lightText)
-            .text(quoteText, leftX + 82, cy + 14 + textH, {
-              width: contentWidth - 94,
-              lineGap: 1.5,
-            });
-        }
-
-        doc.y = cy + cardH + 8;
+        doc.y = ry + rowH + 4;
       });
+      doc.moveDown(0.4);
     }
 
-    // === SECTION 4: CLIENT QUESTIONS & RESPONSES ===
-    drawSectionHeader('Section 04', 'Client Questions & Responses', questions.length);
+    // === 04. CLIENT RESPONSES & DECISIONS ===
+    drawSectionHeading(
+      '04',
+      'Client Responses & Decisions',
+      `${answeredCount}/${questions.length} answered`
+    );
 
     if (questions.length === 0) {
       doc
         .font('Helvetica-Oblique')
-        .fontSize(9.5)
+        .fontSize(9)
         .fillColor(COLORS.muted)
-        .text('No client questions are recorded for this brief.', leftX, doc.y);
+        .text('No client follow-up questions have been recorded.', leftX, doc.y);
+      doc.moveDown(0.6);
     } else {
       questions.forEach((q, idx) => {
-        const qText = `Q${idx + 1}. ${q.questionText}`;
-        doc.font('Helvetica-Bold').fontSize(9.8);
-        const qH = doc.heightOfString(qText, { width: contentWidth - 28, lineGap: 2 });
+        const qTitle = `Q${idx + 1}. ${q.questionText}`;
+        doc.font('Helvetica-Bold').fontSize(9.3);
+        const qH = doc.heightOfString(qTitle, { width: contentWidth - 16, lineGap: 2 });
 
-        const respText = q.response?.responseText
-          ? q.response.responseText
-          : 'Awaiting client response.';
-        doc.font(q.response?.responseText ? 'Helvetica' : 'Helvetica-Oblique').fontSize(9.3);
-        const rH = doc.heightOfString(respText, { width: contentWidth - 36, lineGap: 2 });
+        const hasResponse = Boolean(q.response?.responseText);
+        const respText = hasResponse
+          ? `Decision / Response: ${q.response.responseText}`
+          : 'Pending client response.';
+        doc.font(hasResponse ? 'Helvetica' : 'Helvetica-Oblique').fontSize(9);
+        const rH = doc.heightOfString(respText, { width: contentWidth - 20, lineGap: 2 });
 
-        const relText = q.requirementText ? `Related: ${q.requirementText}` : null;
-        doc.font('Helvetica').fontSize(8);
-        const relH = relText
-          ? doc.heightOfString(relText, { width: contentWidth - 28, lineGap: 1.5 }) + 4
-          : 0;
-
-        const cardH = qH + relH + rH + 38;
-        ensureSpace(cardH + 10);
+        const cardH = qH + rH + 22;
+        ensureSpace(cardH + 6);
         const cy = doc.y;
 
         doc
-          .roundedRect(leftX, cy, contentWidth, cardH, 6)
-          .fillAndStroke(COLORS.ivory, COLORS.border);
+          .rect(leftX, cy, contentWidth, cardH)
+          .fillAndStroke(COLORS.paperTint, COLORS.lightRule);
 
         doc
           .font('Helvetica-Bold')
-          .fontSize(9.8)
-          .fillColor(COLORS.navy)
-          .text(qText, leftX + 14, cy + 10, {
-            width: contentWidth - 28,
-            lineGap: 2,
-          });
-
-        let cursorY = cy + 13 + qH;
-        if (relText) {
-          doc
-            .font('Helvetica')
-            .fontSize(8)
-            .fillColor(COLORS.lightText)
-            .text(relText, leftX + 14, cursorY, { width: contentWidth - 28, lineGap: 1.5 });
-          cursorY += relH;
-        }
-
-        const respBoxY = cursorY + 4;
-        const respBoxH = rH + 14;
-        doc
-          .roundedRect(leftX + 12, respBoxY, contentWidth - 24, respBoxH, 4)
-          .fillAndStroke(COLORS.white, COLORS.border);
-
-        doc
-          .font(q.response?.responseText ? 'Helvetica' : 'Helvetica-Oblique')
           .fontSize(9.3)
-          .fillColor(q.response?.responseText ? COLORS.navy : COLORS.muted)
-          .text(respText, leftX + 18, respBoxY + 7, {
-            width: contentWidth - 36,
+          .fillColor(COLORS.ink)
+          .text(qTitle, leftX + 10, cy + 8, { width: contentWidth - 20, lineGap: 2 });
+
+        doc
+          .font(hasResponse ? 'Helvetica' : 'Helvetica-Oblique')
+          .fontSize(9)
+          .fillColor(hasResponse ? COLORS.body : COLORS.muted)
+          .text(respText, leftX + 10, cy + 12 + qH, {
+            width: contentWidth - 20,
             lineGap: 2,
           });
 
-        doc.y = cy + cardH + 10;
+        doc.y = cy + cardH + 6;
       });
+      doc.moveDown(0.4);
     }
 
-    // === PAGE NUMBERS & FOOTER ON EVERY PAGE ===
+    // === 05. COST & TIME ESTIMATES WITH ASSUMPTIONS ===
+    drawSectionHeading('05', 'Cost & Time Estimates');
+
+    const costEst = estimates?.cost || null;
+    const timeEst = estimates?.time || null;
+
+    if (!costEst) {
+      drawSubheading('Cost Estimate', 'Not generated', COLORS.muted, COLORS.paperTint);
+      doc
+        .font('Helvetica-Oblique')
+        .fontSize(9)
+        .fillColor(COLORS.muted)
+        .text('No cost estimate has been generated for this project yet.', leftX, doc.y);
+      doc.moveDown(0.7);
+    } else {
+      drawSubheading(
+        `Cost Estimate: ${formatInr(costEst.minCost)} – ${formatInr(costEst.maxCost)}`,
+        'Indicative',
+        COLORS.teal,
+        COLORS.tealTint
+      );
+
+      const breakdown = Array.isArray(costEst.breakdown) ? costEst.breakdown : [];
+      if (breakdown.length > 0) {
+        ensureSpace(24);
+        const thY = doc.y;
+        doc.rect(leftX, thY, contentWidth, 20).fillAndStroke(COLORS.paperTint, COLORS.lightRule);
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(8)
+          .fillColor(COLORS.muted)
+          .text('WORK AREA / FEATURE', leftX + 8, thY + 6, { width: contentWidth - 150 })
+          .text('ESTIMATED RANGE', leftX + contentWidth - 138, thY + 6, {
+            width: 130,
+            align: 'right',
+          });
+        doc.y = thY + 20;
+
+        breakdown.forEach((item) => {
+          doc.font('Helvetica').fontSize(8.8);
+          const fh = doc.heightOfString(item.feature || '', { width: contentWidth - 150 });
+          const rowH = Math.max(20, fh + 10);
+          ensureSpace(rowH);
+          const ry = doc.y;
+          doc
+            .moveTo(leftX, ry + rowH)
+            .lineTo(leftX + contentWidth, ry + rowH)
+            .lineWidth(0.5)
+            .strokeColor(COLORS.lightRule)
+            .stroke();
+
+          doc
+            .font('Helvetica')
+            .fontSize(8.8)
+            .fillColor(COLORS.ink)
+            .text(item.feature || '', leftX + 8, ry + 5, { width: contentWidth - 150 });
+          doc
+            .font('Helvetica-Bold')
+            .fontSize(8.8)
+            .fillColor(COLORS.ink)
+            .text(`${formatInr(item.minCost)} – ${formatInr(item.maxCost)}`, leftX + contentWidth - 138, ry + 5, {
+              width: 130,
+              align: 'right',
+            });
+          doc.y = ry + rowH;
+        });
+        doc.moveDown(0.4);
+      }
+
+      const costAssumptions = Array.isArray(costEst.assumptions) ? costEst.assumptions : [];
+      if (costAssumptions.length > 0) {
+        ensureSpace(26);
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(8.2)
+          .fillColor(COLORS.muted)
+          .text('COST ASSUMPTIONS', leftX, doc.y);
+        doc.moveDown(0.2);
+        costAssumptions.forEach((a) => {
+          ensureSpace(16);
+          doc
+            .font('Helvetica')
+            .fontSize(8.5)
+            .fillColor(COLORS.body)
+            .text(`• ${a}`, leftX + 6, doc.y, { width: contentWidth - 8, lineGap: 1.5 });
+        });
+        doc.moveDown(0.6);
+      }
+    }
+
+    if (!timeEst) {
+      drawSubheading('Timeline Estimate', 'Not generated', COLORS.muted, COLORS.paperTint);
+      doc
+        .font('Helvetica-Oblique')
+        .fontSize(9)
+        .fillColor(COLORS.muted)
+        .text('No delivery timeline estimate has been generated for this project yet.', leftX, doc.y);
+      doc.moveDown(0.7);
+    } else {
+      drawSubheading(
+        `Timeline Estimate: ${timeEst.minDays}–${timeEst.maxDays} calendar days`,
+        'Indicative',
+        COLORS.teal,
+        COLORS.tealTint
+      );
+
+      const phases = Array.isArray(timeEst.phases) ? timeEst.phases : [];
+      if (phases.length > 0) {
+        ensureSpace(24);
+        const thY = doc.y;
+        doc.rect(leftX, thY, contentWidth, 20).fillAndStroke(COLORS.paperTint, COLORS.lightRule);
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(8)
+          .fillColor(COLORS.muted)
+          .text('DELIVERY PHASE', leftX + 8, thY + 6, { width: contentWidth - 110 })
+          .text('DURATION', leftX + contentWidth - 98, thY + 6, {
+            width: 90,
+            align: 'right',
+          });
+        doc.y = thY + 20;
+
+        phases.forEach((p, idx) => {
+          const tasksText = Array.isArray(p.tasks) ? p.tasks.join(' · ') : '';
+          doc.font('Helvetica-Bold').fontSize(8.8);
+          const ph = doc.heightOfString(`${idx + 1}. ${p.phase}`, { width: contentWidth - 110 });
+          doc.font('Helvetica').fontSize(8);
+          const th = tasksText
+            ? doc.heightOfString(tasksText, { width: contentWidth - 110 }) + 2
+            : 0;
+          const rowH = Math.max(22, ph + th + 10);
+          ensureSpace(rowH);
+          const ry = doc.y;
+          doc
+            .moveTo(leftX, ry + rowH)
+            .lineTo(leftX + contentWidth, ry + rowH)
+            .lineWidth(0.5)
+            .strokeColor(COLORS.lightRule)
+            .stroke();
+
+          doc
+            .font('Helvetica-Bold')
+            .fontSize(8.8)
+            .fillColor(COLORS.ink)
+            .text(`${idx + 1}. ${p.phase}`, leftX + 8, ry + 5, { width: contentWidth - 110 });
+          if (tasksText) {
+            doc
+              .font('Helvetica')
+              .fontSize(8)
+              .fillColor(COLORS.muted)
+              .text(tasksText, leftX + 8, ry + 7 + ph, { width: contentWidth - 110 });
+          }
+          doc
+            .font('Helvetica-Bold')
+            .fontSize(8.8)
+            .fillColor(COLORS.teal)
+            .text(`${p.minDays}–${p.maxDays} days`, leftX + contentWidth - 98, ry + 5, {
+              width: 90,
+              align: 'right',
+            });
+          doc.y = ry + rowH;
+        });
+        doc.moveDown(0.4);
+      }
+
+      const timeAssumptions = Array.isArray(timeEst.assumptions) ? timeEst.assumptions : [];
+      if (timeAssumptions.length > 0) {
+        ensureSpace(26);
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(8.2)
+          .fillColor(COLORS.muted)
+          .text('TIMELINE ASSUMPTIONS', leftX, doc.y);
+        doc.moveDown(0.2);
+        timeAssumptions.forEach((a) => {
+          ensureSpace(16);
+          doc
+            .font('Helvetica')
+            .fontSize(8.5)
+            .fillColor(COLORS.body)
+            .text(`• ${a}`, leftX + 6, doc.y, { width: contentWidth - 8, lineGap: 1.5 });
+        });
+        doc.moveDown(0.6);
+      }
+    }
+
+    // === 06. NEXT STEPS ===
+    drawSectionHeading('06', 'Next Steps');
+
+    const nextSteps = [];
+    if (unclear.length > 0) {
+      nextSteps.push(
+        `Clarify ${unclear.length} unclear requirement${unclear.length === 1 ? '' : 's'} with the client before locking final scope.`
+      );
+    }
+    if (missing.length > 0) {
+      nextSteps.push(
+        `Collect ${missing.length} missing project detail${missing.length === 1 ? '' : 's'} (e.g., timeline, budget, roles, or integrations).`
+      );
+    }
+    const unanswered = questions.length - answeredCount;
+    if (unanswered > 0) {
+      nextSteps.push(
+        `Send and follow up on ${unanswered} unanswered client question${unanswered === 1 ? '' : 's'}.`
+      );
+    }
+    if (!costEst || !timeEst) {
+      nextSteps.push('Generate and review final cost and delivery timeline estimates.');
+    }
+    if (nextSteps.length === 0) {
+      nextSteps.push(
+        'All identified requirements and questions are resolved. Share this report for final client sign-off and project kickoff.'
+      );
+    }
+
+    nextSteps.forEach((step, idx) => {
+      ensureSpace(20);
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(9.2)
+        .fillColor(COLORS.teal)
+        .text(`${idx + 1}.`, leftX + 4, doc.y, { continued: true })
+        .font('Helvetica')
+        .fillColor(COLORS.ink)
+        .text(` ${step}`, { width: contentWidth - 10, lineGap: 2 });
+      doc.moveDown(0.25);
+    });
+
+    // === FOOTER ON EVERY PAGE ===
     const range = doc.bufferedPageRange();
     for (let i = range.start; i < range.start + range.count; i++) {
       doc.switchToPage(i);
-      const savedBottomMargin = doc.page.margins.bottom;
+      const savedBottom = doc.page.margins.bottom;
       doc.page.margins.bottom = 0;
 
       const footerY = doc.page.height - 34;
-
       doc
         .moveTo(leftX, footerY - 8)
         .lineTo(leftX + contentWidth, footerY - 8)
         .lineWidth(0.5)
-        .strokeColor(COLORS.border)
+        .strokeColor(COLORS.lightRule)
         .stroke();
 
       doc
         .font('Helvetica')
-        .fontSize(8)
-        .fillColor(COLORS.lightText)
-        .text('BriefReady · Structured Project Brief', leftX, footerY, {
+        .fontSize(7.8)
+        .fillColor(COLORS.muted)
+        .text(`BriefReady · ${brief.title || project.title || 'Project Report'}`, leftX, footerY, {
+          width: contentWidth - 80,
+          ellipsis: true,
           lineBreak: false,
         });
 
       doc
         .font('Helvetica')
-        .fontSize(8)
+        .fontSize(7.8)
         .fillColor(COLORS.muted)
         .text(`Page ${i + 1} of ${range.count}`, leftX, footerY, {
           width: contentWidth,
@@ -535,7 +813,7 @@ export function generateBriefPdfBuffer({ project, brief }) {
           lineBreak: false,
         });
 
-      doc.page.margins.bottom = savedBottomMargin;
+      doc.page.margins.bottom = savedBottom;
     }
 
     doc.end();

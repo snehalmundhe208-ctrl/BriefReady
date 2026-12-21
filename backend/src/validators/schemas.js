@@ -3,12 +3,57 @@ import { z } from 'zod';
 const requirementCategoryEnum = z.enum(['CONFIRMED', 'UNCLEAR', 'MISSING']);
 const projectStatusEnum = z.enum(['DRAFT', 'ACTIVE', 'ARCHIVED']);
 
+export const projectTypeEnum = z.enum([
+  'Website',
+  'Mobile App',
+  'Branding',
+  'General Software',
+]);
+
 export const createProjectSchema = z.object({
   title: z.string().trim().min(2, 'Project title must be at least 2 characters').max(140),
   clientName: z.string().trim().max(120).optional().nullable(),
   description: z.string().trim().max(2000).optional().nullable(),
   rawNotes: z.string().trim().max(15000).optional().nullable(),
   status: projectStatusEnum.optional(),
+});
+
+export const createProjectFromAnalysisSchema = z.object({
+  title: z.string().trim().min(2, 'Project title must be at least 2 characters').max(140),
+  clientName: z.string().trim().max(120).optional().nullable(),
+  description: z.string().trim().max(2000).optional().nullable(),
+  projectType: projectTypeEnum.default('General Software'),
+  rawNotes: z.string().trim().min(1).max(15000),
+  requirements: z
+    .array(
+      z.object({
+        text: z.string().trim().min(1).max(1500),
+        originalText: z.string().trim().max(1500).optional().nullable(),
+        originalQuote: z.string().trim().max(1500).optional().nullable(),
+        category: requirementCategoryEnum,
+        source: z.enum(['AI', 'HEURISTIC', 'MANUAL']).default('HEURISTIC'),
+      })
+    )
+    .max(60)
+    .default([]),
+  questions: z
+    .array(
+      z.object({
+        questionText: z.string().trim().min(1).max(1000),
+        context: z.string().trim().max(500).optional().nullable(),
+      })
+    )
+    .max(60)
+    .default([]),
+  deliverables: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1).max(300),
+        status: z.enum(['CONFIRMED', 'TBC']).default('CONFIRMED'),
+      })
+    )
+    .max(60)
+    .default([]),
 });
 
 export const updateProjectSchema = z
@@ -22,13 +67,6 @@ export const updateProjectSchema = z
   .refine((data) => Object.keys(data).length > 0, {
     message: 'At least one field must be provided for update',
   });
-
-export const projectTypeEnum = z.enum([
-  'Website',
-  'Mobile App',
-  'Branding',
-  'General Software',
-]);
 
 export const analyzeStatelessSchema = z.object({
   text: z

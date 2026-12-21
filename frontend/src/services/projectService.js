@@ -8,6 +8,11 @@ export const projectService = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+  createProjectFromAnalysis: (data) =>
+    apiRequest('/projects/from-analysis', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   updateProject: (id, data) =>
     apiRequest(`/projects/${id}`, {
       method: 'PATCH',

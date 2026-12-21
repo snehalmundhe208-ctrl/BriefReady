@@ -69,6 +69,18 @@ export async function updateClientResponse(responseId, data) {
       },
     });
 
+    // Invalidate any pending suggestions generated from the previous response text
+    await tx.requirementUpdateSuggestion.updateMany({
+      where: {
+        responseId,
+        status: 'PENDING',
+      },
+      data: {
+        status: 'REJECTED',
+        reviewedAt: new Date(),
+      },
+    });
+
     await syncBriefIfExists(tx, existing.question.projectId);
     return updated;
   });

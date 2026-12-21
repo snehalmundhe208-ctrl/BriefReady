@@ -177,7 +177,7 @@ export function QuestionsPanel({
             type="button"
             onClick={handleCopyAll}
             disabled={loading || filteredQuestions.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#142131] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#087F78] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F78] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#142131] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#087F78] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F78] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-[#EBE6DC] disabled:text-[#7B8490]"
           >
             {copied ? (
               <Check className="h-3.5 w-3.5" aria-hidden="true" />
@@ -306,7 +306,7 @@ export function QuestionsPanel({
 
       {!loading && !error && !hasGenerated && questions.length === 0 && (
         <p className="mt-4 rounded-xl border border-dashed border-[#D7D1C5] bg-[#F5F2EB]/40 px-4 py-4 text-sm text-[#55606E]">
-          Paste a description and select Analyse to see follow-up questions for your client.
+          Paste a description and click Analyze &amp; Generate Questions to see follow-up questions for your client.
         </p>
       )}
 

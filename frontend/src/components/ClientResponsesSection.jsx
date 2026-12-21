@@ -11,9 +11,9 @@ import {
 } from 'lucide-react';
 
 const CATEGORY_BADGES = {
-  CONFIRMED: 'border-[#CBE4E1] bg-[#E6F2F1] text-[#066963]',
+  CONFIRMED: 'border-green-200 bg-green-50 text-green-800',
   UNCLEAR: 'border-amber-200 bg-amber-50 text-amber-800',
-  MISSING: 'border-rose-200 bg-rose-50 text-rose-700',
+  MISSING: 'border-red-200 bg-red-50 text-red-700',
 };
 
 const SUGGESTION_SOURCE_META = {
@@ -371,6 +371,7 @@ function QuestionResponseCard({
       {/* Pending Suggestion Review */}
       {pendingSuggestion && (
         <SuggestionReviewCard
+          key={pendingSuggestion.id}
           suggestion={pendingSuggestion}
           currentRequirement={question.requirement}
           onApprove={handleApprove}

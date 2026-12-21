@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeftRight,
+  BookmarkPlus,
   Check,
   CheckCircle2,
   ClipboardList,
@@ -20,7 +22,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import { exportDraftBriefPdf } from '../services/analyzeService.js';
+import { projectService } from '../services/projectService.js';
 import { copyTextToClipboard } from '../utils/clipboard.js';
+import { BriefClarityBar } from './BriefClarityBar.jsx';
+import { CreateProjectModal } from './CreateProjectModal.jsx';
 import {
   BRIEF_SECTIONS,
   QUESTION_PRIORITY_GROUPS,
@@ -195,7 +200,9 @@ function fallbackMissingMeta(req) {
 }
 
 export function AnalysisResultView({ result, analyzedText }) {
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('review');
+  const [showSaveModal, setShowSaveModal] = useState(false);
   const [statusFilter, setStatusFilter] = useState(null);
   const [items, setItems] = useState(() =>
     (result?.requirements || []).map((req) => ({
@@ -536,6 +543,44 @@ export function AnalysisResultView({ result, analyzedText }) {
     );
   };
 
+  const handleSaveToDashboard = async ({ title, clientName, description }) => {
+    const res = await projectService.createProjectFromAnalysis({
+      title,
+      clientName,
+      description,
+      projectType: result?.projectType || 'General Software',
+      rawNotes: originalText,
+      requirements: items.map((item) => ({
+        text: item.category === 'CONFIRMED' ? (item.briefText || item.text) : item.text,
+        originalText: item.text,
+        originalQuote: item.originalQuote || null,
+        category: item.category,
+        source: item.source === 'AI' ? 'AI' : 'HEURISTIC',
+      })),
+      questions: questionItems
+        .filter((q) => q.included && q.question.trim())
+        .map((q) => ({
+          questionText: q.question.trim(),
+          context: q.originalQuote
+            ? `Client quote: "${q.originalQuote.slice(0, 420)}"`
+            : `${q.priority} priority follow-up`,
+        })),
+      deliverables: checklist
+        .filter((d) => d.title.trim())
+        .map((d) => ({
+          title: d.title.trim(),
+          status: d.status,
+        })),
+    });
+
+    const createdId = res?.data?.id;
+    if (createdId) {
+      navigate(`/dashboard?project=${encodeURIComponent(createdId)}`);
+    } else {
+      navigate('/dashboard');
+    }
+  };
+
   const visibleCategories = statusFilter
     ? [statusFilter]
     : ['CONFIRMED', 'UNCLEAR', 'MISSING'];
@@ -544,32 +589,45 @@ export function AnalysisResultView({ result, analyzedText }) {
   const includedQuestionsCount = questionItems.filter((q) => q.included).length;
 
   return (
-    <div className="space-y-4">
-      {/* Top status bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E4DFD5] bg-white px-5 py-3.5">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="font-display text-lg font-bold text-[#142131]">
-            Analysis Results
-          </h2>
-          <span className="rounded-full border border-[#E4DFD5] bg-[#F5F2EB] px-2.5 py-0.5 text-xs font-medium text-[#55606E]">
-            {result.projectType}
-          </span>
-          {result.basicMode ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
-              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-              {result.notice || 'Basic mode used'}
+    <div className="animate-fade-up space-y-4">
+      {/* Top status bar with live Brief Clarity bar & Save to Dashboard */}
+      <div className="space-y-3.5 rounded-2xl border border-[#E4DFD5] bg-white px-5 py-4 shadow-[0_2px_12px_rgba(20,33,49,0.04)]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="font-display text-lg font-bold text-[#142131]">
+              Analysis Results
+            </h2>
+            <span className="rounded-full border border-[#E4DFD5] bg-[#F5F2EB] px-2.5 py-0.5 text-xs font-medium text-[#55606E]">
+              {result.projectType}
             </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-green-200 bg-green-50 px-2.5 py-0.5 text-xs font-semibold text-green-800">
-              <span className="h-1.5 w-1.5 rounded-full bg-green-600" />
-              {result.analysisSource === 'gemini' ? 'Gemini AI' : 'OpenAI'}
-            </span>
-          )}
+            {result.basicMode ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                {result.notice || 'Basic mode used'}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-green-200 bg-green-50 px-2.5 py-0.5 text-xs font-semibold text-green-800">
+                <span className="h-1.5 w-1.5 rounded-full bg-green-600" />
+                {result.analysisSource === 'gemini' ? 'Gemini AI' : 'OpenAI'}
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowSaveModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#142131] px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-[#087F78]"
+          >
+            <BookmarkPlus className="h-3.5 w-3.5" />
+            Save to Dashboard
+          </button>
         </div>
 
-        <p className="text-xs text-[#7B8490]">
-          Click any highlight on the left to jump to its card.
-        </p>
+        <BriefClarityBar
+          confirmed={counts.CONFIRMED}
+          unclear={counts.UNCLEAR}
+          missing={counts.MISSING}
+        />
       </div>
 
       {/* Two-column layout (stacked on mobile) */}
@@ -1395,6 +1453,18 @@ export function AnalysisResultView({ result, analyzedText }) {
           )}
         </section>
       </div>
+
+      {/* Save to Dashboard Modal */}
+      <CreateProjectModal
+        open={showSaveModal}
+        onClose={() => setShowSaveModal(false)}
+        onCreate={handleSaveToDashboard}
+        eyebrow="Save Workspace"
+        heading="Save this analysis to Dashboard"
+        submitLabel="Save & Open Project"
+        defaultTitle={`${result.projectType || 'Project'} Brief`}
+        defaultDescription={(briefSections.overview || '').slice(0, 400)}
+      />
 
       {/* Copied Toast */}
       {toast && (

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   analyzeProject,
   createProject,
+  createProjectFromAnalysis,
   deleteProject,
   getProject,
   getProjects,
@@ -18,6 +19,7 @@ import {
 import { validateBody } from '../middleware/validate.js';
 import {
   analyzeRequirementsSchema,
+  createProjectFromAnalysisSchema,
   createProjectSchema,
   createQuestionSchema,
   createRequirementSchema,
@@ -28,6 +30,11 @@ const router = Router();
 
 router.get('/', getProjects);
 router.post('/', validateBody(createProjectSchema), createProject);
+router.post(
+  '/from-analysis',
+  validateBody(createProjectFromAnalysisSchema),
+  createProjectFromAnalysis
+);
 router.get('/:id', getProject);
 router.patch('/:id', validateBody(updateProjectSchema), updateProject);
 router.delete('/:id', deleteProject);

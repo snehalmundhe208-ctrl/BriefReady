@@ -51,19 +51,6 @@ export async function getProjectById(id) {
               },
             },
           },
-          questions: {
-            orderBy: { createdAt: 'asc' },
-            include: {
-              responses: {
-                orderBy: { createdAt: 'desc' },
-                include: {
-                  suggestions: {
-                    orderBy: { createdAt: 'desc' },
-                  },
-                },
-              },
-            },
-          },
         },
       },
       questions: {
@@ -83,6 +70,14 @@ export async function getProjectById(id) {
         },
       },
       brief: true,
+      costEstimates: {
+        orderBy: { createdAt: 'desc' },
+        take: 1,
+      },
+      timeEstimates: {
+        orderBy: { createdAt: 'desc' },
+        take: 1,
+      },
     },
   });
 
@@ -99,6 +94,112 @@ export async function createProject(data) {
       status: data.status || 'DRAFT',
     },
   });
+}
+
+export async function createProjectFromAnalysis(data) {
+  return prisma.$transaction(
+    async (tx) => {
+      const project = await tx.project.create({
+        data: {
+          title: data.title,
+          clientName: data.clientName || null,
+          description:
+            data.description ||
+            `${data.projectType || 'Project'} brief saved from the BriefReady analyzer.`,
+          rawNotes: data.rawNotes,
+          status: 'ACTIVE',
+        },
+      });
+
+      if (data.requirements?.length > 0) {
+        const reqRows = data.requirements.map((item, idx) => ({
+          projectId: project.id,
+          text: item.text,
+          originalText: item.originalText || item.text,
+          originalQuote: item.originalQuote || null,
+          category: item.category,
+          originalCategory: item.category,
+          source: item.source || 'HEURISTIC',
+          isEdited: Boolean(item.originalText && item.originalText !== item.text),
+          isResolved: item.category === 'CONFIRMED',
+          sortOrder: idx,
+        }));
+        await tx.requirement.createMany({ data: reqRows });
+      }
+
+      if (data.questions?.length > 0) {
+        const questionRows = data.questions.map((q) => ({
+          projectId: project.id,
+          requirementId: null,
+          questionText: q.questionText,
+          context: q.context || 'Imported from homepage analysis',
+          isResolved: false,
+        }));
+        await tx.clientQuestion.createMany({ data: questionRows });
+      }
+
+      // Create initial brief snapshot immediately so /dashboard has a ready brief & PDF
+      const createdReqs = await tx.requirement.findMany({
+        where: { projectId: project.id },
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      });
+      const createdQuestions = await tx.clientQuestion.findMany({
+        where: { projectId: project.id },
+        orderBy: { createdAt: 'asc' },
+      });
+
+      const confirmed = createdReqs.filter((r) => r.category === 'CONFIRMED');
+      const unresolved = createdReqs.filter((r) => r.category !== 'CONFIRMED');
+
+      const deliverables = (data.deliverables || []).map((d) => ({
+        title: d.status === 'TBC' ? `${d.title} (To be confirmed)` : d.title,
+      }));
+
+      await tx.projectBrief.create({
+        data: {
+          projectId: project.id,
+          version: 1,
+          title: project.title,
+          description:
+            project.description ||
+            `Project brief generated from client notes for ${project.title}.`,
+          confirmedRequirements: confirmed.map((r) => ({
+            id: r.id,
+            text: r.text,
+            originalText: r.originalText,
+            originalQuote: r.originalQuote,
+            category: r.category,
+            source: r.source,
+            isEdited: r.isEdited,
+            updatedAt: r.updatedAt,
+          })),
+          deliverables,
+          unresolvedRequirements: unresolved.map((r) => ({
+            id: r.id,
+            text: r.text,
+            originalText: r.originalText,
+            originalQuote: r.originalQuote,
+            category: r.category,
+            source: r.source,
+            isEdited: r.isEdited,
+            updatedAt: r.updatedAt,
+          })),
+          clientQuestions: createdQuestions.map((q) => ({
+            id: q.id,
+            requirementId: q.requirementId,
+            requirementText: null,
+            questionText: q.questionText,
+            isResolved: q.isResolved,
+            response: null,
+          })),
+          generatedFromSnapshotAt: new Date(),
+        },
+      });
+
+      return project;
+    },
+    { timeout: 20000, maxWait: 10000 }
+  );
 }
 
 export async function updateProject(id, data) {

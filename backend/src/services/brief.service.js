@@ -210,21 +210,39 @@ export async function syncBriefIfExists(tx, projectId) {
 }
 
 export async function getProjectBrief(projectId) {
-  const brief = await prisma.projectBrief.findUnique({
-    where: { projectId },
-    include: {
-      project: {
-        select: {
-          id: true,
-          title: true,
-          clientName: true,
-          description: true,
-          status: true,
-          updatedAt: true,
+  const [brief, latestCost, latestTime] = await Promise.all([
+    prisma.projectBrief.findUnique({
+      where: { projectId },
+      include: {
+        project: {
+          select: {
+            id: true,
+            title: true,
+            clientName: true,
+            description: true,
+            status: true,
+            updatedAt: true,
+          },
         },
       },
-    },
-  });
+    }),
+    prisma.costEstimate.findFirst({
+      where: { projectId },
+      orderBy: { createdAt: 'desc' },
+    }),
+    prisma.timeEstimate.findFirst({
+      where: { projectId },
+      orderBy: { createdAt: 'desc' },
+    }),
+  ]);
 
-  return brief;
+  if (!brief) return null;
+
+  return {
+    ...brief,
+    estimates: {
+      cost: latestCost || null,
+      time: latestTime || null,
+    },
+  };
 }
