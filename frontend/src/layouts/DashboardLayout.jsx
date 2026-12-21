@@ -1,11 +1,14 @@
 import { useState } from 'react';
-import { Outlet } from 'react-router-dom';
+import { Outlet, useLocation } from 'react-router-dom';
 import { Sidebar } from '../components/Sidebar.jsx';
 import { DashboardHeader } from '../components/DashboardHeader.jsx';
 
 export function DashboardLayout() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  const { pathname } = useLocation();
+  const headerTitle = pathname === '/analyzer' ? 'Requirement Analyzer' : 'Dashboard';
 
   return (
     <div className="flex min-h-screen bg-[#F5F2EB] text-[#142131]">
@@ -18,7 +21,7 @@ export function DashboardLayout() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <DashboardHeader
-          title="Dashboard"
+          title={headerTitle}
           onOpenMobile={() => setMobileSidebarOpen(true)}
         />
 

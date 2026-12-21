@@ -6,6 +6,7 @@ import { env, isProduction } from './config/env.js';
 import { corsOptions } from './config/cors.js';
 import { disconnectDatabase } from './config/prisma.js';
 import apiRoutes from './routes/index.js';
+import analysisRoutes from './routes/analysis.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 
 const app = express();
@@ -27,6 +28,7 @@ app.get('/', (req, res) => {
 });
 
 // REST API routes
+app.use('/api', analysisRoutes);
 app.use('/api', apiRoutes);
 
 // 404 & centralized error handling

@@ -3,6 +3,7 @@ import { PublicLayout } from './layouts/PublicLayout.jsx';
 import { DashboardLayout } from './layouts/DashboardLayout.jsx';
 import Home from './pages/Home.jsx';
 import Dashboard from './pages/Dashboard.jsx';
+import Analyzer from './pages/Analyzer.jsx';
 
 export default function App() {
   return (
@@ -14,6 +15,7 @@ export default function App() {
 
         <Route element={<DashboardLayout />}>
           <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/analyzer" element={<Analyzer />} />
         </Route>
 
         <Route path="*" element={<Navigate to="/" replace />} />

@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Home,
   LayoutDashboard,
+  ScanText,
   X,
 } from 'lucide-react';
 import { Logo } from './Logo.jsx';
@@ -13,6 +14,12 @@ const sidebarItems = [
     to: '/dashboard',
     label: 'Dashboard',
     icon: LayoutDashboard,
+    end: true,
+  },
+  {
+    to: '/analyzer',
+    label: 'Analyzer',
+    icon: ScanText,
     end: true,
   },
   {
