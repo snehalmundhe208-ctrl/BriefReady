@@ -22,6 +22,7 @@ model Project {
 
   requirements  Requirement[]
   questions     ClientQuestion[]
+  conflicts     RequirementConflict[]
   brief         ProjectBrief?
   costEstimates CostEstimate[]
   timeEstimates TimeEstimate[]
@@ -40,16 +41,22 @@ model Requirement {
   source           RequirementSource    @default(MANUAL)
   isEdited         Boolean              @default(false) @map("is_edited")
   isResolved       Boolean              @default(false) @map("is_resolved")
+  priority         RequirementPriority? @map("priority")
+  priorityReason   String?              @map("priority_reason") @db.Text
+  prioritySource   RequirementSource?   @map("priority_source")
   sortOrder        Int                  @default(0) @map("sort_order")
   createdAt        DateTime             @default(now()) @map("created_at")
   updatedAt        DateTime             @updatedAt @map("updated_at")
 
-  project     Project                       @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  questions   ClientQuestion[]
-  responses   ClientResponse[]
-  suggestions RequirementUpdateSuggestion[]
+  project           Project                       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  questions         ClientQuestion[]
+  responses         ClientResponse[]
+  suggestions       RequirementUpdateSuggestion[]
+  conflictsAsFirst  RequirementConflict[]         @relation("ConflictFirstRequirement")
+  conflictsAsSecond RequirementConflict[]         @relation("ConflictSecondRequirement")
 
   @@index([projectId, category])
+  @@index([projectId, priority])
   @@map("requirements")
 }
 
@@ -163,6 +170,30 @@ model TimeEstimate {
   @@map("time_estimates")
 }
 
+model RequirementConflict {
+  id                    String         @id @default(cuid())
+  projectId             String         @map("project_id")
+  firstRequirementId    String         @map("first_requirement_id")
+  secondRequirementId   String         @map("second_requirement_id")
+  explanation           String         @db.Text
+  clarificationQuestion String         @map("clarification_question") @db.Text
+  status                ConflictStatus @default(NEEDS_REVIEW)
+  analysisSource        String         @default("heuristic") @map("analysis_source")
+  resolvedAt            DateTime?      @map("resolved_at")
+  createdAt             DateTime       @default(now()) @map("created_at")
+  updatedAt             DateTime       @updatedAt @map("updated_at")
+
+  project           Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  firstRequirement  Requirement @relation("ConflictFirstRequirement", fields: [firstRequirementId], references: [id], onDelete: Cascade)
+  secondRequirement Requirement @relation("ConflictSecondRequirement", fields: [secondRequirementId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, firstRequirementId, secondRequirementId], map: "requirement_conflicts_project_req_pair_key")
+  @@index([projectId, status])
+  @@index([firstRequirementId])
+  @@index([secondRequirementId])
+  @@map("requirement_conflicts")
+}
+
 enum ProjectStatus {
   DRAFT
   ACTIVE
@@ -185,4 +216,15 @@ enum SuggestionStatus {
   PENDING
   APPROVED
   REJECTED
+}
+
+enum ConflictStatus {
+  NEEDS_REVIEW
+  RESOLVED
+}
+
+enum RequirementPriority {
+  HIGH
+  MEDIUM
+  LOW
 }

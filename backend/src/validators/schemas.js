@@ -2,6 +2,8 @@ import { z } from 'zod';
 
 const requirementCategoryEnum = z.enum(['CONFIRMED', 'UNCLEAR', 'MISSING']);
 const projectStatusEnum = z.enum(['DRAFT', 'ACTIVE', 'ARCHIVED']);
+const conflictStatusEnum = z.enum(['NEEDS_REVIEW', 'RESOLVED']);
+const requirementPriorityEnum = z.enum(['HIGH', 'MEDIUM', 'LOW']);
 
 export const createProjectSchema = z.object({
   title: z.string().trim().min(2, 'Project title must be at least 2 characters').max(140),
@@ -60,3 +62,19 @@ export const approveSuggestionSchema = z
   })
   .optional()
   .default({});
+
+export const updateConflictStatusSchema = z.object({
+  status: conflictStatusEnum,
+});
+
+export const classifyPrioritiesSchema = z
+  .object({
+    preserveManual: z.boolean().optional().default(true),
+  })
+  .optional()
+  .default({ preserveManual: true });
+
+export const updateRequirementPrioritySchema = z.object({
+  priority: requirementPriorityEnum,
+  priorityReason: z.string().trim().max(800).optional().nullable(),
+});

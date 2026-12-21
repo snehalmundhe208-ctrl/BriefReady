@@ -2,19 +2,30 @@ import { prisma } from '../config/prisma.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { analyzeRequirements } from './aiAnalysis.service.js';
 import { syncBriefIfExists } from './brief.service.js';
+import {
+  CONFLICT_INCLUDE,
+  detectAndSyncProjectConflicts,
+} from './conflict.service.js';
+import {
+  classifyProjectPriorities,
+  computePriorityCounts,
+} from './priority.service.js';
 
 export async function listProjects() {
   const projects = await prisma.project.findMany({
     orderBy: { updatedAt: 'desc' },
     include: {
       requirements: {
-        select: { category: true },
+        select: { category: true, priority: true },
       },
       brief: {
         select: { id: true, version: true, updatedAt: true },
       },
+      conflicts: {
+        select: { status: true },
+      },
       _count: {
-        select: { requirements: true, questions: true },
+        select: { requirements: true, questions: true, conflicts: true },
       },
     },
   });
@@ -27,10 +38,21 @@ export async function listProjects() {
       else if (r.category === 'MISSING') counts.missing += 1;
     }
 
-    const { requirements: _reqs, ...rest } = project;
+    const conflictCounts = { needsReview: 0, resolved: 0, total: 0 };
+    for (const c of project.conflicts) {
+      conflictCounts.total += 1;
+      if (c.status === 'NEEDS_REVIEW') conflictCounts.needsReview += 1;
+      else if (c.status === 'RESOLVED') conflictCounts.resolved += 1;
+    }
+
+    const priorityCounts = computePriorityCounts(project.requirements);
+
+    const { requirements: _reqs, conflicts: _conflicts, ...rest } = project;
     return {
       ...rest,
       requirementCounts: counts,
+      priorityCounts,
+      conflictCounts,
     };
   });
 }
@@ -81,6 +103,10 @@ export async function getProjectById(id) {
             },
           },
         },
+      },
+      conflicts: {
+        orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
+        include: CONFLICT_INCLUDE,
       },
       brief: true,
     },
@@ -153,7 +179,7 @@ export async function analyzeProjectRequirements(projectId, { rawNotes, replaceE
     projectTitle: project.title,
   });
 
-  return prisma.$transaction(
+  const analysisSummary = await prisma.$transaction(
     async (tx) => {
       await tx.project.update({
         where: { id: projectId },
@@ -226,4 +252,39 @@ export async function analyzeProjectRequirements(projectId, { rawNotes, replaceE
     },
     { timeout: 20000, maxWait: 10000 }
   );
+
+  // Automatically check updated requirements for potential conflicts (non-blocking)
+  let conflictMeta = null;
+  try {
+    const conflictResult = await detectAndSyncProjectConflicts(projectId);
+    conflictMeta = conflictResult.meta;
+  } catch (error) {
+    console.warn(
+      '[projectService] Automatic conflict check after analysis failed:',
+      error.message
+    );
+  }
+
+  // Automatically classify requirement priorities (non-blocking & independent)
+  let priorityMeta = null;
+  try {
+    const priorityResult = await classifyProjectPriorities(projectId, {
+      preserveManual: true,
+    });
+    priorityMeta = priorityResult.meta;
+  } catch (error) {
+    console.warn(
+      '[projectService] Automatic priority classification after analysis failed:',
+      error.message
+    );
+  }
+
+  return {
+    ...analysisSummary,
+    conflictsDetected: conflictMeta?.conflictsDetected ?? null,
+    conflictsNeedsReview: conflictMeta?.needsReviewCount ?? null,
+    conflictAnalysisSource: conflictMeta?.analysisSource ?? null,
+    prioritiesUpdated: priorityMeta?.updatedCount ?? null,
+    priorityAnalysisSource: priorityMeta?.analysisSource ?? null,
+  };
 }

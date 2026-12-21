@@ -5,6 +5,7 @@ import requirementRoutes from './requirement.routes.js';
 import questionRoutes from './question.routes.js';
 import responseRoutes from './response.routes.js';
 import suggestionRoutes from './suggestion.routes.js';
+import conflictRoutes from './conflict.routes.js';
 
 const router = Router();
 
@@ -14,5 +15,6 @@ router.use('/requirements', requirementRoutes);
 router.use('/questions', questionRoutes);
 router.use('/responses', responseRoutes);
 router.use('/suggestions', suggestionRoutes);
+router.use('/conflicts', conflictRoutes);
 
 export default router;

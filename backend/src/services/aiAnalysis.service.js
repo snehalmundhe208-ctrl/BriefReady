@@ -79,6 +79,17 @@ const aiSuggestionResponseSchema = z.object({
   rationale: z.string().trim().min(3).max(800),
 });
 
+const aiConflictItemSchema = z.object({
+  firstRequirementId: z.string().trim().min(1),
+  secondRequirementId: z.string().trim().min(1),
+  explanation: z.string().trim().min(10).max(1000),
+  clarificationQuestion: z.string().trim().min(10).max(1000),
+});
+
+const aiConflictsResponseSchema = z.object({
+  conflicts: z.array(aiConflictItemSchema).max(25),
+});
+
 const GEMINI_REQUIREMENTS_SCHEMA = {
   type: Type.OBJECT,
   properties: {
@@ -113,6 +124,31 @@ const GEMINI_SUGGESTION_SCHEMA = {
     rationale: { type: Type.STRING },
   },
   required: ['suggestedText', 'suggestedCategory', 'rationale'],
+};
+
+const GEMINI_CONFLICTS_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    conflicts: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          firstRequirementId: { type: Type.STRING },
+          secondRequirementId: { type: Type.STRING },
+          explanation: { type: Type.STRING },
+          clarificationQuestion: { type: Type.STRING },
+        },
+        required: [
+          'firstRequirementId',
+          'secondRequirementId',
+          'explanation',
+          'clarificationQuestion',
+        ],
+      },
+    },
+  },
+  required: ['conflicts'],
 };
 
 export class ProviderError extends Error {
@@ -708,5 +744,703 @@ export async function suggestRequirementUpdate({
     model: null,
     fallbackUsed: requestedProvider !== 'heuristic',
     providerError,
+  };
+}
+
+// === Requirement Conflict Detection (AI + High-Precision Heuristic Fallback) ===
+
+const CONFLICT_SYSTEM_PROMPT = [
+  'You are BriefReady, a careful software requirements analyst.',
+  'Review the provided list of project requirements and identify ONLY meaningful potential contradictions or tensions between pairs of requirements.',
+  'Do NOT flag compatible, complementary, or unrelated requirements.',
+  'Do NOT flag requirements that clearly apply to different scoped areas (for example, a public marketing page and a private admin panel, or a free tier with an optional paid tier, or offline drafting with eventual sync when reconnected).',
+  'Treat every finding as a POTENTIAL conflict that needs client verification, not a confirmed error. Use calm, tentative phrasing such as "may conflict", "may not work together", or "describes potentially contradictory expectations".',
+  'Use the exact requirement id strings provided in the input for firstRequirementId and secondRequirementId.',
+  'Never rewrite, delete, or alter the original requirements.',
+  'For each potential conflict, provide a clear explanation and one focused, polite clarification question for the client.',
+  'If no meaningful potential conflicts exist, return { "conflicts": [] }.',
+  'Return strictly valid JSON matching the requested schema.',
+].join(' ');
+
+const CONFLICT_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'are', 'was',
+  'were', 'will', 'would', 'could', 'should', 'must', 'have', 'has', 'had',
+  'not', 'but', 'all', 'any', 'can', 'may', 'its', 'our', 'their', 'they',
+  'them', 'then', 'than', 'also', 'only', 'able', 'need', 'needs', 'required',
+  'application', 'app', 'system', 'website', 'platform', 'product', 'software',
+  'project', 'service', 'feature', 'allow', 'allowed', 'support', 'work', 'works',
+  'use', 'used', 'using', 'via', 'per', 'when', 'where', 'which', 'who', 'what',
+  'does', 'don', 'doesn', 'never', 'always', 'completely', 'fully', 'being',
+  'been', 'both', 'each', 'every', 'other', 'such', 'more', 'most', 'very',
+  'about', 'after', 'before', 'without', 'within', 'through', 'between',
+]);
+
+function normalizeConflictPair(firstId, secondId) {
+  return firstId < secondId ? [firstId, secondId] : [secondId, firstId];
+}
+
+function validateAndNormalizeConflicts(rawPayload, validIdSet) {
+  const parsed = aiConflictsResponseSchema.parse(rawPayload);
+  const seenPairs = new Set();
+  const normalized = [];
+
+  for (const item of parsed.conflicts) {
+    if (
+      !validIdSet.has(item.firstRequirementId) ||
+      !validIdSet.has(item.secondRequirementId) ||
+      item.firstRequirementId === item.secondRequirementId
+    ) {
+      continue;
+    }
+
+    const [firstRequirementId, secondRequirementId] = normalizeConflictPair(
+      item.firstRequirementId,
+      item.secondRequirementId
+    );
+    const pairKey = `${firstRequirementId}::${secondRequirementId}`;
+    if (seenPairs.has(pairKey)) continue;
+    seenPairs.add(pairKey);
+
+    normalized.push({
+      firstRequirementId,
+      secondRequirementId,
+      explanation: item.explanation,
+      clarificationQuestion: item.clarificationQuestion,
+    });
+  }
+
+  return normalized;
+}
+
+function extractDomainTokens(text) {
+  return new Set(
+    String(text || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((word) => word.length >= 3 && !CONFLICT_STOPWORDS.has(word))
+  );
+}
+
+function hasScopedSeparation(textA, textB) {
+  const a = textA.toLowerCase();
+  const b = textB.toLowerCase();
+  const publicScopes = ['landing page', 'marketing site', 'marketing page', 'homepage', 'home page', 'public page', 'catalog', 'brochure', 'help center', 'docs', 'documentation'];
+  const privateScopes = ['admin', 'dashboard', 'back office', 'backoffice', 'staff portal', 'internal portal', 'settings', 'billing panel', 'management console'];
+
+  const aPublicScope = publicScopes.some((s) => a.includes(s));
+  const bPublicScope = publicScopes.some((s) => b.includes(s));
+  const aPrivateScope = privateScopes.some((s) => a.includes(s));
+  const bPrivateScope = privateScopes.some((s) => b.includes(s));
+
+  return (aPublicScope && bPrivateScope) || (bPublicScope && aPrivateScope);
+}
+
+function detectDataStorageConflict(a, b) {
+  const storeVerb = '(store|save|persist|retain|keep|collect|record|log|storing|saving|persisting|retaining|keeping|collecting|recording|logging)';
+  const dataSubjects = [
+    { key: 'user', terms: ['user', 'users', 'account', 'accounts', 'profile', 'profiles', 'customer', 'customers', 'client', 'clients', 'personal', 'pii', 'member', 'members'] },
+    { key: 'payment', terms: ['payment', 'payments', 'card', 'credit card', 'billing', 'transaction', 'transactions', 'bank'] },
+    { key: 'activity', terms: ['activity', 'history', 'usage', 'analytics', 'behavior', 'tracking', 'session', 'sessions', 'audit', 'logs'] },
+  ];
+
+  const negativeRegex = new RegExp(
+    `\\b(must\\s+not|should\\s+not|shall\\s+not|cannot|can'?t|never|do\\s+not|don'?t|does\\s+not|doesn'?t|will\\s+not|won'?t|no|without|avoid|prohibit(ed)?\\s+from)\\s+(be\\s+)?${storeVerb}\\b`,
+    'i'
+  );
+  const positiveRegex = new RegExp(
+    `\\b(must|should|shall|will|need(s)?\\s+to|required\\s+to|has\\s+to|have\\s+to)\\s+${storeVerb}\\b`,
+    'i'
+  );
+
+  const checkDirection = (posText, negText) => {
+    const posLower = posText.toLowerCase();
+    const negLower = negText.toLowerCase();
+    if (!positiveRegex.test(posText) || positiveRegex.test(negText) || !negativeRegex.test(negText)) {
+      return null;
+    }
+    if (negativeRegex.test(posText)) {
+      return null;
+    }
+
+    const posHasGeneric = /\b(information|data|details|records|entries)\b/i.test(posLower);
+    const negHasGeneric = /\b(information|data|details|records|entries)\b/i.test(negLower);
+
+    for (const group of dataSubjects) {
+      const posHit = group.terms.some((t) => new RegExp(`\\b${t}\\b`, 'i').test(posLower));
+      const negHit = group.terms.some((t) => new RegExp(`\\b${t}\\b`, 'i').test(negLower));
+      if (posHit && negHit) {
+        return {
+          explanation: `These requirements describe potentially contradictory expectations around whether ${group.key} data or information should be stored and retained.`,
+          clarificationQuestion: `Should the application store any ${group.key} information, or are only specific fields prohibited from being persisted (for example, storing account emails while excluding sensitive details)?`,
+        };
+      }
+    }
+
+    if (posHasGeneric && negHasGeneric) {
+      const tokensA = extractDomainTokens(posLower);
+      const tokensB = extractDomainTokens(negLower);
+      const shared = [...tokensA].filter((t) => tokensB.has(t));
+      if (shared.length >= 2) {
+        return {
+          explanation: 'One requirement calls for storing information while another states that information must not be stored, creating a potential data-persistence contradiction.',
+          clarificationQuestion: 'Which specific data elements must be stored versus excluded from storage to satisfy both functional and privacy expectations?',
+        };
+      }
+    }
+
+    return null;
+  };
+
+  return checkDirection(a, b) || checkDirection(b, a);
+}
+
+function detectPairwiseConflict(reqA, reqB) {
+  const a = reqA.text || '';
+  const b = reqB.text || '';
+  const aLower = a.toLowerCase();
+  const bLower = b.toLowerCase();
+
+  // 1. Offline vs. online / real-time network dependency
+  const offlineRegex = /\b(completely\s+offline|fully\s+offline|offline[\s-]only|work(s|ing)?\s+(entirely\s+|completely\s+|fully\s+)?offline|without\s+(an?\s+)?internet(\s+connection)?|no\s+internet(\s+connection)?|zero\s+connectivity|disconnected\s+mode)\b/i;
+  const eventualSyncGuard = /\b(sync(s|ing)?\s+(later|when(\s+back)?\s+online|once\s+connected)|eventual(ly)?\s+sync|queue(d)?\s+offline|cache(d)?\s+for\s+offline)\b/i;
+  const onlineRealtimeRegex = /\b(real[\s-]?time\s+[^.]{0,40}(online|payment|payments|verify|verification|sync|cloud|api|server|stream|live)|verify\s+[^.]{0,30}online|online\s+payments?|always[\s-]?online|continuous\s+internet|requires?\s+(an?\s+)?(active\s+)?internet|live\s+(payment|verification|server|cloud|api))\b/i;
+
+  const isOfflineOnline =
+    (offlineRegex.test(a) && onlineRealtimeRegex.test(b) && !eventualSyncGuard.test(b)) ||
+    (offlineRegex.test(b) && onlineRealtimeRegex.test(a) && !eventualSyncGuard.test(a));
+
+  if (isOfflineOnline) {
+    return {
+      explanation:
+        'A feature requiring real-time online connectivity or live external verification may not function if the application must operate completely offline without an internet connection.',
+      clarificationQuestion:
+        'Which workflows must work offline versus online, and should online-only actions (such as live payment verification) be queued until connectivity returns or require an active internet connection?',
+    };
+  }
+
+  // 2. Public / unrestricted access vs. restricted / approved-only access
+  const publicAccessRegex = /\b(accessible\s+to\s+everyone|open\s+to\s+(everyone|all|the\s+public)|public(ly)?\s+accessible|anyone\s+can\s+access|unrestricted\s+access|all\s+users?\s+can\s+access|available\s+to\s+(everyone|anyone|the\s+public)|no\s+access\s+restrictions?)\b/i;
+  const restrictedAccessRegex = /\b(only\s+(approved|authorized|registered|invited|verified|authenticated|logged[\s-]?in|paying|admin|internal|selected|specific)\s+(users?|members?|people|clients?|staff|employees|personnel)|approval[\s-]?only|invite[\s-]?only|restricted\s+to\s+(approved|authorized|registered|invited|internal|admin)|must\s+be\s+(approved|invited|authorized)|not\s+(be\s+)?(public|accessible\s+to\s+everyone))\b/i;
+
+  if (
+    !hasScopedSeparation(aLower, bLower) &&
+    ((publicAccessRegex.test(a) && restrictedAccessRegex.test(b)) ||
+      (publicAccessRegex.test(b) && restrictedAccessRegex.test(a)))
+  ) {
+    return {
+      explanation:
+        'The access restriction limiting use to approved or authorized users may contradict the requirement for open, unrestricted access for everyone.',
+      clarificationQuestion:
+        'Should the entire application be restricted to approved users, or should specific pages remain publicly accessible while core features require approval?',
+    };
+  }
+
+  // 3. Authentication / account required vs. anonymous / no account
+  const requiresAuthRegex = /\b(must|should|shall|need(s)?\s+to|required\s+to)\s+(create\s+an?\s+account|register|sign\s+up|log\s*in|authenticate)|mandatory\s+(login|account|registration|sign[\s-]?in|authentication)|require(s|d)?\s+(a\s+)?(user\s+)?(account|login|registration|authentication)\b/i;
+  const noAuthRegex = /\b(no\s+(account|login|registration|sign[\s-]?up|authentication)(\s+required)?|without\s+(creating\s+an?\s+account|registering|logging\s+in|signing\s+in|authentication|login)|completely\s+anonymous|anonymous[\s-]?only|guest[\s-]?only|must\s+not\s+require\s+(login|an?\s+account|registration|authentication))\b/i;
+
+  if (
+    !hasScopedSeparation(aLower, bLower) &&
+    ((requiresAuthRegex.test(a) && noAuthRegex.test(b)) ||
+      (requiresAuthRegex.test(b) && noAuthRegex.test(a)))
+  ) {
+    return {
+      explanation:
+        'Requiring user accounts or authentication may conflict with allowing anonymous or account-free access across the same workflow.',
+      clarificationQuestion:
+        'Which actions must allow anonymous guest access without an account, and which actions strictly require users to sign in?',
+    };
+  }
+
+  // 4. Data storage vs. no data storage
+  const storageConflict = detectDataStorageConflict(a, b);
+  if (storageConflict) {
+    return storageConflict;
+  }
+
+  // 5. Completely free vs. paid / subscription required
+  const freeRegex = /\b(completely\s+free|100%\s+free|free\s+for\s+(all|everyone)|no\s+cost|no\s+fees?|free\s+of\s+charge|zero\s+cost|never\s+charge|must\s+not\s+charge)\b/i;
+  const paidRegex = /\b(paid\s+(subscription|plan|tier|only|access|membership)|monthly\s+(fee|subscription|charge)|annual\s+(fee|subscription)|charge\s+(users?|customers?)|subscription\s+fee|paywall|must\s+pay|require(s|d)?\s+(a\s+)?paid\s+|checkout\s+and\s+billing)\b/i;
+  const freemiumGuard = /\b(free\s+tier|freemium|optional\s+paid|upgrade\s+to|free\s+trial|free\s+version)\b/i;
+
+  if (
+    !freemiumGuard.test(aLower) &&
+    !freemiumGuard.test(bLower) &&
+    ((freeRegex.test(a) && paidRegex.test(b)) ||
+      (freeRegex.test(b) && paidRegex.test(a)))
+  ) {
+    return {
+      explanation:
+        'Stating that the product must be completely free may conflict with requiring paid subscriptions, fees, or paywalled access.',
+      clarificationQuestion:
+        'Is the product intended to be completely free, paid-only, or a freemium model with a free tier and optional paid features?',
+    };
+  }
+
+  // 6. Platform exclusivity conflicts (web-only vs native mobile, desktop-only vs mobile, iOS-only vs Android)
+  const webOnly = /\b(web[\s-]?only|no\s+mobile\s+app|desktop[\s-]?only|browser[\s-]?only)\b/i;
+  const mobileNative = /\b(native\s+(ios|android|mobile)|ios\s+and\s+android\s+app|mobile\s+app\s+(required|must)|dedicated\s+mobile\s+app)\b/i;
+  if ((webOnly.test(a) && mobileNative.test(b)) || (webOnly.test(b) && mobileNative.test(a))) {
+    return {
+      explanation:
+        'A web-only or desktop-only constraint may conflict with building a dedicated native mobile application.',
+      clarificationQuestion:
+        'Should the initial release target web browsers only, or are dedicated mobile applications required in scope?',
+    };
+  }
+
+  const iosOnly = /\bios[\s-]?only\b/i;
+  const androidReq = /\b(android\s+(app|support|required|users?|devices?)|must\s+support\s+android|both\s+ios\s+and\s+android)\b/i;
+  const androidOnly = /\bandroid[\s-]?only\b/i;
+  const iosReq = /\b(ios\s+(app|support|required|users?|devices?)|must\s+support\s+ios|both\s+ios\s+and\s+android)\b/i;
+  if (
+    (iosOnly.test(a) && androidReq.test(b)) ||
+    (iosOnly.test(b) && androidReq.test(a)) ||
+    (androidOnly.test(a) && iosReq.test(b)) ||
+    (androidOnly.test(b) && iosReq.test(a))
+  ) {
+    return {
+      explanation:
+        'A single-platform exclusivity requirement may conflict with the requirement to support the other mobile operating system.',
+      clarificationQuestion:
+        'Should the application launch on a single platform first, or must both iOS and Android be supported together?',
+    };
+  }
+
+  // 7. Manual approval vs. fully automated without human review
+  const manualOnly = /\b(manual(ly)?\s+(review|approve|approved|approval|verification|check)|every\s+[^.]{0,30}\bhuman\s+(review|approval)|staff\s+must\s+(manually\s+)?approve)\b/i;
+  const autoOnly = /\b(fully\s+automat(ed|ic)|auto[\s-]?approve\s+all|automatically\s+approve(d)?\s+(all|every)|without\s+(any\s+)?(human|manual)\s+(review|approval|intervention)|no\s+manual\s+(review|approval|intervention))\b/i;
+  if ((manualOnly.test(a) && autoOnly.test(b)) || (manualOnly.test(b) && autoOnly.test(a))) {
+    return {
+      explanation:
+        'Requiring manual human review or approval may conflict with a requirement for fully automated processing without human intervention.',
+      clarificationQuestion:
+        'Which cases should be approved automatically versus routed for manual review by staff?',
+    };
+  }
+
+  // 8. Careful direct-polarity contradiction check (high token overlap required to avoid false positives)
+  const negPattern = /\b(must\s+not|should\s+not|shall\s+not|cannot|can'?t|never|do\s+not|don'?t|will\s+not|won'?t)\b/i;
+  const posPattern = /\b(must|should|shall|will|required\s+to|needs?\s+to)\b/i;
+  const aIsNeg = negPattern.test(a);
+  const bIsNeg = negPattern.test(b);
+
+  if (aIsNeg !== bIsNeg && posPattern.test(a) && posPattern.test(b)) {
+    const tokensA = extractDomainTokens(a);
+    const tokensB = extractDomainTokens(b);
+    const shared = [...tokensA].filter((t) => tokensB.has(t));
+    const minSize = Math.min(tokensA.size, tokensB.size);
+    const overlapRatio = minSize > 0 ? shared.length / minSize : 0;
+
+    if (shared.length >= 2 && overlapRatio >= 0.6) {
+      return {
+        explanation:
+          `These two requirements reference the same topic (${shared.slice(0, 4).join(', ')}) with opposite expectations (one requires it while the other prohibits it).`,
+        clarificationQuestion:
+          `Could you clarify which expectation should take precedence regarding ${shared.slice(0, 3).join(', ')}, or whether different conditions apply to each requirement?`,
+      };
+    }
+  }
+
+  return null;
+}
+
+function runHeuristicConflictDetection(requirements) {
+  const conflicts = [];
+  for (let i = 0; i < requirements.length; i += 1) {
+    for (let j = i + 1; j < requirements.length; j += 1) {
+      const reqA = requirements[i];
+      const reqB = requirements[j];
+      const match = detectPairwiseConflict(reqA, reqB);
+      if (match) {
+        const [firstRequirementId, secondRequirementId] = normalizeConflictPair(
+          reqA.id,
+          reqB.id
+        );
+        conflicts.push({
+          firstRequirementId,
+          secondRequirementId,
+          explanation: match.explanation,
+          clarificationQuestion: match.clarificationQuestion,
+        });
+      }
+    }
+  }
+  return conflicts;
+}
+
+/**
+ * Detect meaningful potential contradictions among actual project requirements
+ * using the configured AI provider (`gemini`, `openai`, `heuristic`, or `auto`).
+ * Never modifies the input requirements.
+ */
+export async function detectRequirementConflicts({ requirements, projectTitle = '' }) {
+  // Exclude MISSING placeholders (absence-of-info prompts) to prevent false positives
+  const candidates = (requirements || []).filter(
+    (req) => req && req.id && req.text && req.category !== 'MISSING'
+  );
+
+  if (candidates.length < 2) {
+    return {
+      analysisSource: 'heuristic',
+      requestedProvider: resolveActiveProvider(),
+      model: null,
+      fallbackUsed: false,
+      providerError: null,
+      conflicts: [],
+      evaluatedCount: candidates.length,
+    };
+  }
+
+  const validIdSet = new Set(candidates.map((r) => r.id));
+  const requestedProvider = resolveActiveProvider();
+  const payloadPrompt = JSON.stringify(
+    {
+      projectTitle: projectTitle || 'Untitled',
+      requirements: candidates.map((r) => ({
+        id: r.id,
+        category: r.category,
+        text: r.text,
+      })),
+    },
+    null,
+    2
+  );
+  let providerError = null;
+
+  if (requestedProvider === 'gemini') {
+    try {
+      const rawJson = await callGeminiJson({
+        systemInstruction: CONFLICT_SYSTEM_PROMPT,
+        prompt: payloadPrompt,
+        responseSchema: GEMINI_CONFLICTS_SCHEMA,
+      });
+      const conflicts = validateAndNormalizeConflicts(rawJson, validIdSet);
+      return {
+        analysisSource: 'gemini',
+        requestedProvider,
+        model: env.geminiModel,
+        fallbackUsed: false,
+        providerError: null,
+        conflicts,
+        evaluatedCount: candidates.length,
+      };
+    } catch (error) {
+      providerError = classifyProviderError('gemini', error);
+      console.warn(
+        `[aiAnalysis] Gemini conflict detection failed (${providerError.code}): ${providerError.message} Falling back to heuristic conflict detector.`
+      );
+    }
+  } else if (requestedProvider === 'openai') {
+    try {
+      const rawJson = await callOpenAIJson(CONFLICT_SYSTEM_PROMPT, payloadPrompt);
+      const conflicts = validateAndNormalizeConflicts(rawJson, validIdSet);
+      return {
+        analysisSource: 'openai',
+        requestedProvider,
+        model: env.openaiModel,
+        fallbackUsed: false,
+        providerError: null,
+        conflicts,
+        evaluatedCount: candidates.length,
+      };
+    } catch (error) {
+      providerError = classifyProviderError('openai', error);
+      console.warn(
+        `[aiAnalysis] OpenAI conflict detection failed (${providerError.code}): ${providerError.message} Falling back to heuristic conflict detector.`
+      );
+    }
+  }
+
+  return {
+    analysisSource: 'heuristic',
+    requestedProvider,
+    model: null,
+    fallbackUsed: requestedProvider !== 'heuristic',
+    providerError,
+    conflicts: runHeuristicConflictDetection(candidates),
+    evaluatedCount: candidates.length,
+  };
+}
+
+// === Requirement Priority Classification (AI + Heuristic Fallback) ===
+
+const aiPriorityItemSchema = z.object({
+  requirementId: z.string().trim().min(1),
+  priority: z.enum(['HIGH', 'MEDIUM', 'LOW']),
+  reason: z.string().trim().min(8).max(600),
+});
+
+const aiPrioritiesResponseSchema = z.object({
+  priorities: z.array(aiPriorityItemSchema).max(60),
+});
+
+const GEMINI_PRIORITIES_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    priorities: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          requirementId: { type: Type.STRING },
+          priority: {
+            type: Type.STRING,
+            enum: ['HIGH', 'MEDIUM', 'LOW'],
+          },
+          reason: { type: Type.STRING },
+        },
+        required: ['requirementId', 'priority', 'reason'],
+      },
+    },
+  },
+  required: ['priorities'],
+};
+
+const PRIORITY_SYSTEM_PROMPT = [
+  'You are BriefReady, a careful software product and delivery analyst.',
+  'Classify each provided project requirement into exactly one priority level: HIGH, MEDIUM, or LOW.',
+  'Criteria:',
+  '- HIGH: Essential for core project functionality, required for the application to work correctly, critical security/privacy/access-control/payment needs, blocks other key requirements, or vital to the main objective. Note: a MISSING requirement can still be HIGH priority if it is essential.',
+  '- MEDIUM: Important supporting functionality, improves user experience, supports main features, or provides useful capabilities without blocking the core launch.',
+  '- LOW: Optional or nice-to-have features, minor visual/cosmetic improvements, future-phase enhancements, or items not needed for the first working version.',
+  'Keep Confirmed / Unclear / Missing categories completely separate from priority.',
+  'Analyze the actual description and context of each requirement; do not classify randomly.',
+  'Use the exact requirement id strings provided in the input.',
+  'Provide one concise, clear reason (1 sentence) explaining why the assigned priority fits that requirement.',
+  'Return strictly valid JSON matching the requested schema.',
+].join(' ');
+
+function classifySingleRequirementPriorityHeuristic(req) {
+  const text = String(req?.text || '').trim();
+  const lower = text.toLowerCase();
+  const isMissing = req?.category === 'MISSING';
+
+  // Explicit optional / future-phase / cosmetic cues => LOW
+  const lowOptionalRegex =
+    /\b(optional|nice[\s-]to[\s-]have|maybe\s+(add|include|support)?|if\s+time|bonus|phase\s*2|version\s*2|\bv2\b|future\s+(phase|release|enhancement)|eventually|later\s+(on|release|phase)?|low\s+priority|extra\s+feature|additional\s+perk|would\s+be\s+nice)\b/i;
+  const lowCosmeticRegex =
+    /\b(dark\s+mode|light\s+mode|color\s+scheme|colour\s+scheme|font\s+choice|typography\s+tweak|animation|animations|micro[\s-]?interaction|hover\s+effect|confetti|emoji|sound\s+effect|favicon|splash\s+screen|cosmetic|visual\s+polish|minor\s+ui|minor\s+visual|decorative|look\s+nice|aesthetic)\b/i;
+
+  // Critical security, privacy, payments, auth, core architecture => HIGH
+  const highSecurityPrivacyRegex =
+    /\b(security|secure|encrypt|encryption|https|ssl|tls|authentication|authenticate|login|log\s+in|sign\s+in|password|mfa|2fa|oauth|sso|permission|permissions|access\s+control|role[\s-]based|rbac|approved\s+users?|privacy|gdpr|hipaa|pci|compliance|audit\s+log|data\s+protection|must\s+not\s+store|store\s+user|personal\s+data|personal\s+information|backup|disaster\s+recovery)\b/i;
+  const highCoreBusinessRegex =
+    /\b(core\s+feature|core\s+functionality|essential|critical|main\s+objective|primary\s+goal|must\s+work|completely\s+offline|offline[\s-]only|real[\s-]?time|payment|payments|checkout|billing|subscription|invoice|stripe|verify\s+online|database|data\s+integrity|block(s|er|ing)|required\s+for\s+launch|mvp|without\s+this|project\s+scope|target\s+users?|user\s+roles?|timeline|deadline|launch\s+date|delivery\s+milestones?|budget)\b/i;
+
+  // Supporting UX / workflow features => MEDIUM
+  const mediumSupportRegex =
+    /\b(report|reports|reporting|export|pdf|csv|excel|dashboard|analytics|metric|metrics|kpi|success\s+criteria|search|filter|filters|sort|sorting|pagination|notification|notifications|email\s+alert|slack|webhook|integration|integrations|third[\s-]party|api|crm|onboarding|tutorial|tooltip|responsive|mobile[\s-]friendly|accessibility|performance|fast|speed|upload|download|share|comment|feedback|history|template|settings|preferences|profile|modern|clean|ui|ux|user\s+experience|workflow|support)\b/i;
+
+  // Missing essential project definition items
+  if (isMissing) {
+    if (
+      /\b(scope|core|feature|functionality|target\s+user|user\s+role|role|security|privacy|auth|payment|timeline|deadline|milestone|budget|compliance)\b/i.test(
+        lower
+      )
+    ) {
+      return {
+        priority: 'HIGH',
+        reason:
+          'Essential missing detail that blocks accurate scoping, planning, or core implementation.',
+      };
+    }
+    if (/\b(integration|api|metric|kpi|success|analytics|report|platform)\b/i.test(lower)) {
+      return {
+        priority: 'MEDIUM',
+        reason:
+          'Important supporting specification needed to complete planning without blocking core functionality.',
+      };
+    }
+  }
+
+  // Security / privacy / payments take precedence over cosmetic/supporting wording
+  if (highSecurityPrivacyRegex.test(lower)) {
+    return {
+      priority: 'HIGH',
+      reason:
+        'Relates to security, privacy, authentication, or access control critical for safe operation.',
+    };
+  }
+
+  // Explicit optional/cosmetic items (unless also strongly critical/security)
+  if (lowCosmeticRegex.test(lower)) {
+    return {
+      priority: 'LOW',
+      reason:
+        'Represents a visual or cosmetic enhancement that is not essential for the first working version.',
+    };
+  }
+
+  if (lowOptionalRegex.test(lower) && !/\b(critical|security|payment|launch\s+blocker|essential)\b/i.test(lower)) {
+    return {
+      priority: 'LOW',
+      reason:
+        'Described as optional or deferred for a later phase and does not block core delivery.',
+    };
+  }
+
+  if (highCoreBusinessRegex.test(lower)) {
+    return {
+      priority: 'HIGH',
+      reason:
+        'Essential to core project functionality, delivery scope, or a primary operational requirement.',
+    };
+  }
+
+  if (mediumSupportRegex.test(lower)) {
+    return {
+      priority: 'MEDIUM',
+      reason:
+        'Provides important supporting functionality or improves user experience without blocking core workflows.',
+    };
+  }
+
+  if (/\b(must|shall|required|necessary|need(s)?\s+to)\b/i.test(lower)) {
+    return {
+      priority: 'HIGH',
+      reason:
+        'Stated as a mandatory requirement needed for the application to meet its main objective.',
+    };
+  }
+
+  return {
+    priority: 'MEDIUM',
+    reason:
+      'Supports the project goals and should be planned alongside core features once scope is reviewed.',
+  };
+}
+
+function runHeuristicPriorityClassification(requirements) {
+  return requirements.map((req) => {
+    const result = classifySingleRequirementPriorityHeuristic(req);
+    return {
+      requirementId: req.id,
+      priority: result.priority,
+      reason: result.reason,
+      prioritySource: 'HEURISTIC',
+    };
+  });
+}
+
+function normalizeAiPriorities(rawPayload, requirements, aiSourceEnum) {
+  const parsed = aiPrioritiesResponseSchema.parse(rawPayload);
+  const byId = new Map();
+  for (const item of parsed.priorities) {
+    if (!byId.has(item.requirementId)) {
+      byId.set(item.requirementId, item);
+    }
+  }
+
+  return requirements.map((req) => {
+    const match = byId.get(req.id);
+    if (match) {
+      return {
+        requirementId: req.id,
+        priority: match.priority,
+        reason: match.reason,
+        prioritySource: aiSourceEnum,
+      };
+    }
+    const fallback = classifySingleRequirementPriorityHeuristic(req);
+    return {
+      requirementId: req.id,
+      priority: fallback.priority,
+      reason: fallback.reason,
+      prioritySource: 'HEURISTIC',
+    };
+  });
+}
+
+/**
+ * Classify actual extracted project requirements into HIGH, MEDIUM, or LOW priority
+ * using the configured AI provider (`gemini`, `openai`, `heuristic`, or `auto`).
+ * Never alters requirement text or Confirmed/Unclear/Missing category.
+ */
+export async function classifyRequirementPriorities({ requirements, projectTitle = '' }) {
+  const validRequirements = (requirements || []).filter(
+    (req) => req && req.id && req.text
+  );
+
+  if (validRequirements.length === 0) {
+    return {
+      analysisSource: 'heuristic',
+      requestedProvider: resolveActiveProvider(),
+      model: null,
+      fallbackUsed: false,
+      providerError: null,
+      priorities: [],
+      evaluatedCount: 0,
+    };
+  }
+
+  const requestedProvider = resolveActiveProvider();
+  const payloadPrompt = JSON.stringify(
+    {
+      projectTitle: projectTitle || 'Untitled',
+      requirements: validRequirements.map((r) => ({
+        id: r.id,
+        category: r.category,
+        text: r.text,
+      })),
+    },
+    null,
+    2
+  );
+  let providerError = null;
+
+  if (requestedProvider === 'gemini') {
+    try {
+      const rawJson = await callGeminiJson({
+        systemInstruction: PRIORITY_SYSTEM_PROMPT,
+        prompt: payloadPrompt,
+        responseSchema: GEMINI_PRIORITIES_SCHEMA,
+      });
+      const priorities = normalizeAiPriorities(rawJson, validRequirements, 'AI');
+      return {
+        analysisSource: 'gemini',
+        requestedProvider,
+        model: env.geminiModel,
+        fallbackUsed: false,
+        providerError: null,
+        priorities,
+        evaluatedCount: validRequirements.length,
+      };
+    } catch (error) {
+      providerError = classifyProviderError('gemini', error);
+      console.warn(
+        `[aiAnalysis] Gemini priority classification failed (${providerError.code}): ${providerError.message} Falling back to heuristic priority classifier.`
+      );
+    }
+  } else if (requestedProvider === 'openai') {
+    try {
+      const rawJson = await callOpenAIJson(PRIORITY_SYSTEM_PROMPT, payloadPrompt);
+      const priorities = normalizeAiPriorities(rawJson, validRequirements, 'AI');
+      return {
+        analysisSource: 'openai',
+        requestedProvider,
+        model: env.openaiModel,
+        fallbackUsed: false,
+        providerError: null,
+        priorities,
+        evaluatedCount: validRequirements.length,
+      };
+    } catch (error) {
+      providerError = classifyProviderError('openai', error);
+      console.warn(
+        `[aiAnalysis] OpenAI priority classification failed (${providerError.code}): ${providerError.message} Falling back to heuristic priority classifier.`
+      );
+    }
+  }
+
+  return {
+    analysisSource: 'heuristic',
+    requestedProvider,
+    model: null,
+    fallbackUsed: requestedProvider !== 'heuristic',
+    providerError,
+    priorities: runHeuristicPriorityClassification(validRequirements),
+    evaluatedCount: validRequirements.length,
   };
 }
