@@ -8,6 +8,7 @@ import {
   FileText,
   FlaskConical,
   FolderOpen,
+  Calculator,
   Loader2,
   MessageSquareText,
   Plus,
@@ -23,6 +24,7 @@ import { ClientResponsesSection } from '../components/ClientResponsesSection.jsx
 import { CoverageSection } from '../components/CoverageSection.jsx';
 import { TestCasesSection } from '../components/TestCasesSection.jsx';
 import { FinalBriefSection } from '../components/FinalBriefSection.jsx';
+import { EstimatorsSection } from '../components/EstimatorsSection.jsx';
 import { computeCoverage, computeReadinessFromCounts } from '../utils/coverage.js';
 
 const TABS = [
@@ -31,6 +33,7 @@ const TABS = [
   { id: 'coverage', label: 'Coverage', icon: BarChart3 },
   { id: 'testCases', label: 'Test Cases', icon: FlaskConical },
   { id: 'brief', label: 'Final Brief & PDF', icon: FileText },
+  { id: 'estimates', label: 'Cost & Time Estimates', icon: Calculator },
 ];
 
 function NotificationBanner({ notification, onDismiss }) {
@@ -982,6 +985,10 @@ export default function Dashboard() {
                       onChangeTestCases={handleUpdateTestCases}
                       onNotify={notify}
                     />
+                  )}
+
+                  {activeTab === 'estimates' && (
+                    <EstimatorsSection project={activeProject} />
                   )}
 
                   {activeTab === 'brief' && (

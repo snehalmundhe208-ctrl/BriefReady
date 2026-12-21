@@ -9,6 +9,7 @@ import {
 } from '../controllers/project.controller.js';
 import { createRequirement } from '../controllers/requirement.controller.js';
 import { createQuestion } from '../controllers/response.controller.js';
+import { generateCostEstimate, generateTimeEstimate, getEstimates } from '../controllers/estimator.controller.js';
 import {
   exportBriefPdf,
   generateBrief,
@@ -48,6 +49,11 @@ router.post(
   validateBody(createQuestionSchema),
   createQuestion
 );
+
+// AI cost and time estimators
+router.get('/:id/estimates', getEstimates);
+router.post('/:id/estimates/cost', generateCostEstimate);
+router.post('/:id/estimates/time', generateTimeEstimate);
 
 // Final brief & PDF export
 router.get('/:id/brief', getBrief);

@@ -8,6 +8,24 @@ import {
   normalizeFieldOverrides,
 } from './briefFields.js';
 
+export function deriveDeliverables(confirmedRequirements = []) {
+  const confirmed = Array.isArray(confirmedRequirements)
+    ? confirmedRequirements.map((r) => ({
+        ...r,
+        category: r.category || 'CONFIRMED',
+      }))
+    : [];
+  const structured = buildStructuredFields(confirmed);
+
+  return structured.deliverablesChecklist.map((item) => ({
+    title: item.text,
+    text: item.text,
+    quote: item.quote,
+    originalQuote: item.quote,
+    sourceRequirementId: item.requirementId,
+  }));
+}
+
 export function enrichBriefWithStructuredFields(brief) {
   if (!brief) return null;
 

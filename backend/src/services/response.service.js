@@ -29,49 +29,45 @@ export async function createQuestion(projectId, data) {
 }
 
 export async function saveClientResponse(questionId, data) {
-  return prisma.$transaction(async (tx) => {
-    const question = await tx.clientQuestion.findUnique({
-      where: { id: questionId },
-    });
-    if (!question) {
-      throw new AppError('Client question not found', 404, 'QUESTION_NOT_FOUND');
-    }
-
-    const response = await tx.clientResponse.create({
-      data: {
-        questionId: question.id,
-        requirementId: question.requirementId,
-        responseText: data.responseText,
-        originalResponseText: data.responseText,
-      },
-    });
-
-    await syncBriefIfExists(tx, question.projectId);
-    return response;
+  const question = await prisma.clientQuestion.findUnique({
+    where: { id: questionId },
   });
+  if (!question) {
+    throw new AppError('Client question not found', 404, 'QUESTION_NOT_FOUND');
+  }
+
+  const response = await prisma.clientResponse.create({
+    data: {
+      questionId: question.id,
+      requirementId: question.requirementId,
+      responseText: data.responseText,
+      originalResponseText: data.responseText,
+    },
+  });
+
+  await syncBriefIfExists(prisma, question.projectId);
+  return response;
 }
 
 export async function updateClientResponse(responseId, data) {
-  return prisma.$transaction(async (tx) => {
-    const existing = await tx.clientResponse.findUnique({
-      where: { id: responseId },
-      include: { question: { select: { projectId: true } } },
-    });
-    if (!existing) {
-      throw new AppError('Client response not found', 404, 'RESPONSE_NOT_FOUND');
-    }
-
-    const updated = await tx.clientResponse.update({
-      where: { id: responseId },
-      data: {
-        responseText: data.responseText,
-        originalResponseText: existing.originalResponseText ?? existing.responseText,
-      },
-    });
-
-    await syncBriefIfExists(tx, existing.question.projectId);
-    return updated;
+  const existing = await prisma.clientResponse.findUnique({
+    where: { id: responseId },
+    include: { question: { select: { projectId: true } } },
   });
+  if (!existing) {
+    throw new AppError('Client response not found', 404, 'RESPONSE_NOT_FOUND');
+  }
+
+  const updated = await prisma.clientResponse.update({
+    where: { id: responseId },
+    data: {
+      responseText: data.responseText,
+      originalResponseText: existing.originalResponseText ?? existing.responseText,
+    },
+  });
+
+  await syncBriefIfExists(prisma, existing.question.projectId);
+  return updated;
 }
 
 export async function createUpdateSuggestionForResponse(responseId) {
@@ -142,7 +138,7 @@ export async function createUpdateSuggestionForResponse(responseId) {
 }
 
 export async function approveSuggestion(suggestionId, overrideData = {}) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const suggestion = await tx.requirementUpdateSuggestion.findUnique({
       where: { id: suggestionId },
       include: {
@@ -198,14 +194,20 @@ export async function approveSuggestion(suggestionId, overrideData = {}) {
       },
     });
 
-    // Immediately keep any existing final brief (and PDF export) in sync
-    await syncBriefIfExists(tx, suggestion.requirement.projectId);
-
     return {
+      projectId: suggestion.requirement.projectId,
       suggestion: updatedSuggestion,
       requirement: updatedRequirement,
     };
-  }, { timeout: 15000, maxWait: 10000 });
+  }, { timeout: 20000, maxWait: 10000 });
+
+  // Keep any existing final brief (and PDF export) in sync outside the transaction
+  await syncBriefIfExists(prisma, result.projectId);
+
+  return {
+    suggestion: result.suggestion,
+    requirement: result.requirement,
+  };
 }
 
 export async function rejectSuggestion(suggestionId) {

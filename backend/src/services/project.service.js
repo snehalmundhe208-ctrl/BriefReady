@@ -125,7 +125,7 @@ export async function updateProject(id, data) {
 
     await syncBriefIfExists(tx, id);
     return updated;
-  });
+  }, { timeout: 20000, maxWait: 10000 });
 }
 
 export async function deleteProject(id) {

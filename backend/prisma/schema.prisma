@@ -1,3 +1,4 @@
+
 generator client {
   provider = "prisma-client-js"
 }
@@ -8,7 +9,7 @@ datasource db {
   directUrl = env("DATABASE_URL_UNPOOLED")
 }
 
-/// Core project record (extended non-destructively with brief workflow relations).
+/// Core project record
 model Project {
   id          String        @id @default(cuid())
   title       String
@@ -19,9 +20,11 @@ model Project {
   createdAt   DateTime      @default(now()) @map("created_at")
   updatedAt   DateTime      @updatedAt @map("updated_at")
 
-  requirements Requirement[]
-  questions    ClientQuestion[]
-  brief        ProjectBrief?
+  requirements  Requirement[]
+  questions     ClientQuestion[]
+  brief         ProjectBrief?
+  costEstimates CostEstimate[]
+  timeEstimates TimeEstimate[]
 
   @@map("projects")
 }
@@ -126,6 +129,39 @@ model ProjectBrief {
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@map("project_briefs")
+}
+
+/// AI Cost Estimator - stores INR estimates
+model CostEstimate {
+  id          String   @id @default(cuid())
+  projectId   String   @map("project_id")
+  currency    String   @default("INR")
+  minCost     Int      @map("min_cost")
+  maxCost     Int      @map("max_cost")
+  breakdown   Json
+  assumptions Json
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@map("cost_estimates")
+}
+
+/// AI Time Estimator - stores project duration estimates
+model TimeEstimate {
+  id          String   @id @default(cuid())
+  projectId   String   @map("project_id")
+  minDays     Int      @map("min_days")
+  maxDays     Int      @map("max_days")
+  phases      Json
+  assumptions Json
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@map("time_estimates")
 }
 
 enum ProjectStatus {

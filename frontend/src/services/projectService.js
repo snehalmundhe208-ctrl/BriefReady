@@ -69,6 +69,13 @@ export const projectService = {
       method: 'POST',
     }),
 
+  // AI Cost & Time Estimators
+  getEstimates: (projectId) => apiRequest(`/projects/${projectId}/estimates`),
+  generateCostEstimate: (projectId) =>
+    apiRequest(`/projects/${projectId}/estimates/cost`, { method: 'POST' }),
+  generateTimeEstimate: (projectId) =>
+    apiRequest(`/projects/${projectId}/estimates/time`, { method: 'POST' }),
+
   // Final Brief & PDF Export
   generateBrief: (projectId) =>
     apiRequest(`/projects/${projectId}/brief/generate`, {
