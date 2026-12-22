@@ -11,6 +11,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { Logo } from './Logo.jsx';
 
 const navSections = [
   {
@@ -60,28 +61,19 @@ export function Sidebar({
       >
         {/* Top brand bar */}
         <div
-          className={`flex h-16 items-center ${
-            collapsed ? 'justify-center px-2' : 'justify-between px-4'
+          className={`flex items-center ${
+            collapsed
+              ? 'flex-col justify-center gap-1.5 px-2 py-3'
+              : 'h-16 justify-between px-4'
           }`}
         >
           <Link
             to="/"
             onClick={onCloseMobile}
-            className="flex items-center gap-2 rounded-[8px] px-1 py-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
+            className="flex items-center rounded-[8px] px-1 py-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
             aria-label="BriefReady Home"
           >
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[#00288E] text-white">
-              <svg viewBox="0 0 24 24" fill="none" className="h-4 w-4" aria-hidden="true">
-                <path d="M6 4H14L19 9V20H6V4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
-                <path d="M14 4V9H19" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
-                <path d="M9 13H15M9 16H13" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-              </svg>
-            </span>
-            {!collapsed && (
-              <span className="font-['Afacad_Flux',sans-serif] text-[24px] font-semibold leading-[30px] tracking-[-0.2px] text-[#1A1B22]">
-                BriefReady
-              </span>
-            )}
+            <Logo collapsed={collapsed} size="md" />
           </Link>
 
           <button

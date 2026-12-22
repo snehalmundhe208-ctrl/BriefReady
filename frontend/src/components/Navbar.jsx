@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, NavLink } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
+import { Logo } from './Logo.jsx';
 
 const navLinks = [
   { to: '/', label: 'Home' },
@@ -18,37 +19,10 @@ export function Navbar() {
         <Link
           to="/"
           onClick={() => setMobileOpen(false)}
-          className="flex items-center gap-2 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
+          className="flex items-center rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
           aria-label="BriefReady Home"
         >
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#00288E] text-white">
-            <svg viewBox="0 0 24 24" fill="none" className="h-5 w-5" aria-hidden="true">
-              <path
-                d="M6 4H14L19 9V20H6V4Z"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinejoin="round"
-              />
-              <path
-                d="M14 4V9H19"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinejoin="round"
-              />
-              <path
-                d="M9 13H15M9 16H13"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-            </svg>
-          </span>
-          <span
-            className="text-[24px] font-semibold leading-[30px] tracking-[-0.2px] text-[#1A1B22]"
-            style={{ fontFamily: '"Afacad Flux", sans-serif' }}
-          >
-            BriefReady
-          </span>
+          <Logo size="lg" />
         </Link>
 
         {/* Center links matching reference */}
